@@ -315,6 +315,8 @@ const HARDWARE_BINDING_V2_ALLOWED_REQUEST_FIELDS = new Set([
   "deviceName",
   "macHint",
   "legacyRecovery",
+  "receiptDevice",
+  "previousReceipt",
   ...HARDWARE_BINDING_V2_FIELDS,
 ]);
 const RAW_HARDWARE_FIELD_PATTERN = /(uuid|smbios|baseboard|motherboard|bios|chassis|serial|tpm|cpu|disk|gpu|mac|oem|hardwarecomponents?|hardwareevidence)/i;
@@ -578,6 +580,35 @@ function activationReceiptPayload(record) {
   };
 }
 
+function sameActivationBoard(record, incoming) {
+  const stored = record?.hardwareBindingV2;
+  if (record?.status !== "used" || !incoming || !stored?.hardwareHash
+      || incoming.hardwareHash !== stored.hardwareHash
+      || stored.fingerprintConfidence !== "high" || incoming.fingerprintConfidence !== "high") return false;
+  const old = stored.hardwareComponentDigests;
+  const current = incoming.hardwareComponentDigests;
+  const anchors = ["baseboardSerial", "biosSerial", "chassisSerial"];
+  return Boolean(old?.systemUuid && old.systemUuid === current?.systemUuid
+    && anchors.some((name) => old[name] && old[name] === current[name])
+    && anchors.every((name) => !old[name] || !current[name] || old[name] === current[name]));
+}
+
+function restoreActivationReceipt(record, incoming, previousReceipt, privateKey) {
+  if (!sameActivationBoard(record, incoming)) {
+    throw activationHardwareError("HARDWARE_FINGERPRINT_MISMATCH", "无法确认这是原授权电脑，请联系授权管理员核验", 409);
+  }
+  const legacy = activationReceiptPayload(record);
+  const bound = { ...legacy, deviceId: incoming.hardwareHash };
+  if (previousReceipt) {
+    const signature = Buffer.from(previousReceipt.signature, "base64");
+    const publicKey = createPublicKey(privateKey);
+    const valid = previousReceipt.licenseId === legacy.licenseId && [legacy, bound].some((payload) =>
+      verifyBytes("RSA-SHA256", Buffer.from(JSON.stringify(payload)), publicKey, signature));
+    if (!valid) throw activationHardwareError("INVALID_ACTIVATION_PROOF", "本机授权回执无法验证", 403);
+  }
+  return { ...bound, ...signActivationReceipt(bound, privateKey) };
+}
+
 function activationSigningPrivateKey(encodedValue = process.env.ACTIVATION_SIGNING_PRIVATE_KEY_B64) {
   const encodedKey = String(encodedValue || "").trim();
   if (!encodedKey) throw new ConfigurationError("授权签名密钥尚未配置");
@@ -710,8 +741,12 @@ const ChangePasswordSchema = z.object({
   newPassword: z.string().min(8).max(255),
 });
 
+const PreviousActivationReceiptSchema = z.strictObject({
+  licenseId: z.string().regex(/^[a-f0-9]{24}$/),
+  signature: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/).min(512).max(1400),
+});
 const ActivationRedeemRequestSchema = z.object({
-  code: z.string().trim().regex(/^H3(?:-[A-HJ-NP-Z2-9]{5}){4}$/).openapi({ example: "H3-ABCDE-FGHJK-MNPQR-STUVW" }),
+  code: z.string().trim().regex(/^H3(?:-[A-HJ-NP-Z2-9]{5}){4}$/).optional().openapi({ example: "H3-ABCDE-FGHJK-MNPQR-STUVW" }),
   product: z.enum([ACTIVATION_PRODUCT_DEFAULT, ACTIVATION_PRODUCT_SUPER_VIDEO]).openapi({ example: ACTIVATION_PRODUCT_DEFAULT }),
   deviceId: z.string().regex(/^[a-f0-9]{64}$/).openapi({ example: "0".repeat(64) }),
   deviceName: z.string().trim().max(120).optional().openapi({ example: "CREATOR-PC" }),
@@ -719,6 +754,10 @@ const ActivationRedeemRequestSchema = z.object({
   legacyRecovery: LegacyActivationRecoverySchema.optional().openapi({
     example: { mode: LEGACY_RECOVERY_MODE },
     description: "仅用于 v2 上线前已使用授权在原电脑重装系统后的单次安全迁移；普通激活不要提交",
+  }),
+  receiptDevice: z.literal("hardware-v2").optional(),
+  previousReceipt: PreviousActivationReceiptSchema.optional().openapi({
+    description: "与硬件回执模式配合使用。以原签名回执代替授权码恢复同一台电脑的授权。",
   }),
   ...Object.fromEntries(Object.entries(HardwareBindingV2RequestShape).map(([name, schema]) => [name, schema.optional()])),
 });
@@ -3972,7 +4011,19 @@ app.post("/api/licenses/redeem", async (c) => {
   const deviceId = String(body.deviceId || "").trim().toLowerCase();
   const deviceName = String(body.deviceName || "").trim().slice(0, 120);
   const macHint = String(body.macHint || "").trim().toUpperCase().slice(-8);
-  if (!/^H3(?:-[A-HJ-NP-Z2-9]{5}){4}$/.test(code)) {
+  const hardwareReceipt = body.receiptDevice === "hardware-v2";
+  if (Object.hasOwn(body, "receiptDevice") && !hardwareReceipt) {
+    return c.json({ code: "INVALID_ACTIVATION_REQUEST", message: "不支持的授权回执类型" }, 400);
+  }
+  let previousReceipt;
+  if (Object.hasOwn(body, "previousReceipt")) {
+    const previous = PreviousActivationReceiptSchema.safeParse(body.previousReceipt);
+    if (!hardwareReceipt || code || !previous.success || Object.hasOwn(body, "legacyRecovery")) {
+      return c.json({ code: "INVALID_ACTIVATION_PROOF", message: "本机授权回执格式无效" }, 400);
+    }
+    previousReceipt = previous.data;
+  }
+  if (!previousReceipt && !/^H3(?:-[A-HJ-NP-Z2-9]{5}){4}$/.test(code)) {
     return c.json({ code: "INVALID_ACTIVATION_CODE", message: "激活码格式不正确" }, 400);
   }
   if (!/^[a-f0-9]{64}$/.test(deviceId)) {
@@ -3989,8 +4040,10 @@ app.post("/api/licenses/redeem", async (c) => {
   }
 
   const codes = await getCollection("activationCodes");
-  const codeHash = hashActivationCode(code);
-  let record = await codes.findOne({ codeHash });
+  const codeHash = previousReceipt ? null : hashActivationCode(code);
+  let record = await codes.findOne(previousReceipt
+    ? { _id: new ObjectId(previousReceipt.licenseId), status: "used" }
+    : { codeHash });
   if (!record) return c.json({ code: "INVALID_ACTIVATION_CODE", message: "激活码不存在或已失效" }, 404);
   if (!activationProductsCompatible(record.product, requestedProduct)) {
     const codeProduct = activationProductLabel(record.product);
@@ -4021,6 +4074,14 @@ app.post("/api/licenses/redeem", async (c) => {
   // Validate the production signing key before binding an unused code. A
   // deployment configuration error must never consume a customer's license.
   const privateKey = activationSigningPrivateKey();
+  if (previousReceipt) {
+    try {
+      return c.json({ ok: true, receipt: restoreActivationReceipt(record, hardwareBindingV2, previousReceipt, privateKey) });
+    } catch (error) {
+      if (!error?.status) throw error;
+      return c.json({ code: error.code, message: error.message }, error.status);
+    }
+  }
   let legacyRecoveryApplied = false;
 
   if (record.status === "unused") {
@@ -4076,6 +4137,10 @@ app.post("/api/licenses/redeem", async (c) => {
     }, 409);
   }
 
+  if (hardwareReceipt && sameActivationBoard(record, hardwareBindingV2)) {
+    return c.json({ ok: true, receipt: restoreActivationReceipt(record, hardwareBindingV2, null, privateKey),
+      ...(legacyRecoveryApplied ? { recovered: true, code: "LEGACY_LICENSE_RECOVERED" } : {}) });
+  }
   if (!record || record.status !== "used" || record.deviceId !== deviceId) {
     return c.json({ code: "ACTIVATION_ALREADY_USED", message: "激活码已绑定到其他电脑" }, 409);
   }
@@ -4086,6 +4151,9 @@ app.post("/api/licenses/redeem", async (c) => {
       if (error?.code !== "HARDWARE_FINGERPRINT_MISMATCH") throw error;
       return c.json({ code: error.code, message: error.message || "硬件指纹与现有授权不匹配" }, error.status || 409);
     }
+  }
+  if (hardwareReceipt && sameActivationBoard(record, hardwareBindingV2)) {
+    return c.json({ ok: true, receipt: restoreActivationReceipt(record, hardwareBindingV2, null, privateKey) });
   }
   const payload = activationReceiptPayload(record);
   return c.json({
@@ -8892,7 +8960,7 @@ app.openAPIRegistry.registerPath({
   path: "/api/licenses/redeem",
   tags: ["Licensing"],
   summary: "兑换设备永久离线授权",
-  description: "当前仅为 MiniMax H3 超清视频签发授权；MiniMaxH3超能视频已停止发码和兑换，提交该产品标识返回 410 ACTIVATION_PRODUCT_RETIRED。安装器首次联网时必须提交当前产品标识、一次性激活码与旧版 deviceId。同一旧版 deviceId 可幂等恢复原 RS256 回执。新客户端可同时提交 h3-hw-v2 加权硬件分类摘要，服务端只保存 SHA-256 摘要和分类名，不接收原始主板、SMBIOS、TPM、MAC 或序列号值。v2 上线前已经使用、但重装后 legacy deviceId 因网卡变化而改变的授权，第一次不带 legacyRecovery 的正常兑换会且只会在授权已用、无 v2、deviceId 变化且本次 v2 摘要格式有效时返回 409 LEGACY_RECOVERY_REQUIRED；客户端只能在收到该精确 code 后追加 legacyRecovery.mode=os_reinstall。恢复仅在硬件置信度为 high、系统 UUID 与强主板锚点达到安全阈值，且历史 macHint 存在时尾号一致的情况下，原子更新 deviceId 并补录 v2。此恢复只允许一次，不改变 activatedAt，也不增加激活次数。已有 v2 绑定或不同主板一律拒绝。回执 canonical 字段与签名顺序保持兼容。所有错误响应固定为 JSON {code,message}。",
+  description: "当前仅为 MiniMax H3 超清视频签发授权；MiniMaxH3超能视频已停止发码和兑换，提交该产品标识返回 410 ACTIVATION_PRODUCT_RETIRED。普通兑换提交产品、授权码和旧版 deviceId，同一旧版 deviceId 可幂等恢复原 RS256 回执。h3-hw-v2 仅接收分类摘要。旧版授权在收到 409 LEGACY_RECOVERY_REQUIRED 后可用 legacyRecovery.mode=os_reinstall 安全迁移一次，要求强硬件和历史网卡证据。duang 可使用 receiptDevice=hardware-v2 与原码或 previousReceipt 恢复已有 v2 授权，必须匹配原硬件摘要、系统 UUID 和主板锚点。恢复不修改原授权绑定、activatedAt 或激活次数。回执 canonical 字段和签名顺序保持兼容；错误响应为 JSON {code,message}。",
   security: [],
   request: { body: { required: true, content: { "application/json": { schema: ActivationRedeemRequestSchema } } } },
   responses: {
@@ -8962,6 +9030,7 @@ export {
   parseLegacyActivationRecovery,
   persistActivationHardwareBindingV2,
   recoverLegacyActivationHardwareV2,
+  restoreActivationReceipt,
   signActivationReceipt,
   verifyActivationReceipt,
 };

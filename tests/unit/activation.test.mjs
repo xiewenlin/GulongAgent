@@ -17,6 +17,7 @@ import app, {
   parseLegacyActivationRecovery,
   persistActivationHardwareBindingV2,
   recoverLegacyActivationHardwareV2,
+  restoreActivationReceipt,
   signActivationReceipt,
 } from "../../server/app.js";
 import { readActivationCodeSecret, sealActivationCodeSecret, sealUserSecret } from "../../server/security.js";
@@ -69,6 +70,57 @@ test("activation signing refuses missing, malformed, or undersized private keys"
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const encoded = Buffer.from(privateKey.export({ type: "pkcs8", format: "pem" })).toString("base64");
   assert.throws(() => activationSigningPrivateKey(encoded), /授权签名密钥格式无效/);
+});
+
+test("a used license restores on the original board after Windows changes the adapters", () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 3072 });
+  const original = parseActivationHardwareBindingV2(hardwareV2());
+  const record = {
+    _id: "66c000000000000000000001",
+    status: "used",
+    product: ACTIVATION_PRODUCT_DEFAULT,
+    deviceId: "a".repeat(64),
+    activatedAt: new Date("2026-08-18T03:04:05.000Z"),
+    hardwareBindingV2: original,
+  };
+  const oldPayload = activationReceiptPayload(record);
+  const previous = { licenseId: oldPayload.licenseId, ...signActivationReceipt(oldPayload, privateKey) };
+  const reinstalled = { ...original, hardwareEvidenceHash: "8".repeat(64),
+    hardwareComponentDigests: { ...original.hardwareComponentDigests, gpu: "7".repeat(64) } };
+  const byCode = restoreActivationReceipt(record, reinstalled, null, privateKey);
+  const byReceipt = restoreActivationReceipt(record, reinstalled, previous, privateKey);
+  assert.equal(byCode.deviceId, original.hardwareHash);
+  assert.equal(byCode.activatedAt, oldPayload.activatedAt);
+  assert.deepEqual(byCode, byReceipt);
+  const { algorithm, signature, ...payload } = byCode;
+  assert.equal(algorithm, "RS256");
+  assert.ok(verify("RSA-SHA256", Buffer.from(JSON.stringify(payload)), publicKey, Buffer.from(signature, "base64")));
+  assert.equal(record.deviceId, oldPayload.deviceId);
+  for (const rejected of [
+    { ...original, hardwareHash: "9".repeat(64) },
+    { ...original, hardwareComponentDigests: { ...original.hardwareComponentDigests, baseboardSerial: "9".repeat(64) } },
+    { ...original, fingerprintConfidence: "low" },
+    null,
+  ]) assert.throws(() => restoreActivationReceipt(record, rejected, previous, privateKey), { code: "HARDWARE_FINGERPRINT_MISMATCH" });
+  assert.throws(() => restoreActivationReceipt({ ...record, status: "revoked" }, reinstalled, null, privateKey),
+    { code: "HARDWARE_FINGERPRINT_MISMATCH" });
+  assert.throws(() => restoreActivationReceipt(record, reinstalled, { ...previous, signature: "A".repeat(512) }, privateKey),
+    { code: "INVALID_ACTIVATION_PROOF" });
+});
+
+test("the redeem endpoint rejects mixed activation credentials before looking up a license", async () => {
+  const proof = { licenseId: "66c000000000000000000001", signature: "A".repeat(512) };
+  for (const body of [
+    { receiptDevice: "hardware-v2", code: "H3-ABCDE-FGHJK-MNPQR-STUVW", previousReceipt: proof },
+    { previousReceipt: proof },
+    { receiptDevice: "hardware-v2", previousReceipt: proof, legacyRecovery: { mode: "os_reinstall" } },
+  ]) {
+    const response = await app.request("/api/licenses/redeem", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).code, "INVALID_ACTIVATION_PROOF");
+  }
 });
 
 test("weighted hardware fingerprint v2 accepts only fixed digest categories and exact weights", () => {
