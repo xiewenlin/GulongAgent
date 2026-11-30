@@ -25,7 +25,7 @@ import {
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, formatMoney, localizedFetch } from "../api.js";
 import { useConfirmDialog } from "./ConfirmDialog.jsx";
 import { AccountSecurityPanel } from "./AccountSecurityPanel.jsx";
@@ -127,7 +127,7 @@ function EarningsPanel({ summary, loading }) {
   </section>;
 }
 
-export function AccountDashboard({ user, openAuth, navigate, onUser }) {
+export function AccountDashboard({ user, openAuth, navigate, onUser, onNotificationsRead }) {
   const confirmAction = useConfirmDialog();
   const [active, setActive] = useState(() => {
     const section = new URLSearchParams(window.location.search).get("section");
@@ -144,12 +144,20 @@ export function AccountDashboard({ user, openAuth, navigate, onUser }) {
   const [recharge, setRecharge] = useState(null);
   const [rechargeAmount, setRechargeAmount] = useState("100");
   const [securityRefresh, setSecurityRefresh] = useState(0);
+  const [notificationBusy, setNotificationBusy] = useState("");
+  const [notificationError, setNotificationError] = useState("");
+  const notificationAction = useRef(false);
+  const loadVersion = useRef(0);
+  const notificationOwner = useRef(user?.id);
+  notificationOwner.current = user?.id;
 
   async function load() {
     if (!user) { setLoading(false); return; }
+    const version = ++loadVersion.current;
     setLoading(true); setMessage("");
     try {
       const result = await apiFetch("/api/account/dashboard");
+      if (version !== loadVersion.current) return;
       setData(result);
       if (result.profile.role !== user.role || result.profile.edition?.key !== user.edition?.key) {
         onUser?.({ ...user, role: result.profile.role, edition: result.profile.edition });
@@ -202,12 +210,29 @@ export function AccountDashboard({ user, openAuth, navigate, onUser }) {
     finally { setBusy(""); }
   }
 
+  async function readNotifications(notification = null, open = false) {
+    if (notificationAction.current) return;
+    notificationAction.current = true;
+    const ownerId = user.id;
+    setNotificationBusy(notification?.id || "all"); setNotificationError("");
+    try {
+      const result = await apiFetch(notification ? `/api/account/notifications/${notification.id}/read` : "/api/account/notifications/read-all", { method: "POST", body: "{}" });
+      if (notificationOwner.current !== ownerId) return;
+      // Discard dashboard snapshots started before the acknowledgement so a
+      // late response cannot restore reminders that were just closed.
+      loadVersion.current += 1;
+      setData((current) => current && ({ ...current, notificationUnreadCount: result.unread,
+        notifications: (current.notifications || []).map((item) =>
+          (notification ? item.id === notification.id : !item.createdAt || new Date(item.createdAt) <= new Date(result.readAt))
+            ? { ...item, readAt: item.readAt || result.readAt } : item) }));
+      onNotificationsRead?.(result, ownerId);
+      if (open && notification) setActive(notification.type?.startsWith("feedback_") ? "feedback" : notification.type?.startsWith("worker_") ? "worker" : notification.type === "administrator_role_granted" ? "overview" : "billing");
+    } catch (error) { if (notificationOwner.current === ownerId) setNotificationError(error.message || "标记已读失败，请重试"); }
+    finally { notificationAction.current = false; setNotificationBusy(""); }
+  }
+
   async function openNotification(notification) {
-    setActive(notification.type?.startsWith("feedback_") ? "feedback" : notification.type?.startsWith("worker_") ? "worker" : notification.type === "administrator_role_granted" ? "overview" : "billing");
-    if (!notification.readAt) {
-      await apiFetch(`/api/account/notifications/${notification.id}/read`, { method: "POST", body: "{}" }).catch(() => {});
-      setData((current) => ({ ...current, notifications: current.notifications.map((item) => item.id === notification.id ? { ...item, readAt: new Date().toISOString() } : item) }));
-    }
+    await readNotifications(notification, true);
   }
 
   async function resubmitOffline(event) {
@@ -265,6 +290,7 @@ export function AccountDashboard({ user, openAuth, navigate, onUser }) {
   const editionName = data?.profile.edition?.name || user.edition?.name || "古龙版";
   const avatar = data?.profile.avatar || user.avatar || null;
   const unreadNotifications = (data?.notifications || []).filter((item) => !item.readAt);
+  const unreadNotificationCount = data?.notificationUnreadCount ?? unreadNotifications.length;
   const rechargeFen = Math.round(Number(rechargeAmount || 0) * 100);
   const rechargeBonusFen = rechargeFen >= 50_000 ? Math.floor(rechargeFen * 0.1) : 0;
   return <main id="main-content" className="account-page section-shell">
@@ -276,7 +302,14 @@ export function AccountDashboard({ user, openAuth, navigate, onUser }) {
     <section className="account-workspace">
       <header className="account-workspace-head"><div><span>PERSONAL CONSOLE</span><h1>{dashboardMenu.find((item) => item.id === active)?.label}</h1></div><button className="button small ghost" onClick={active === "earnings" ? loadEarnings : active === "security" ? () => setSecurityRefresh((value) => value + 1) : load}>刷新数据</button></header>
       {message && <div className={`account-message ${message.includes("已") || message.includes("现在") ? "success" : "error"}`}>{message}</div>}
-      {unreadNotifications.length > 0 && <div className="account-notification-stack">{unreadNotifications.map((notification) => <button key={notification.id} onClick={() => openNotification(notification)}><Bell size={21} weight="fill" /><span><strong>{notification.title}</strong><small>{notification.message}{notification.reason ? ` 原因：${notification.reason}` : ""}</small></span><ArrowRight size={18} /></button>)}</div>}
+      {unreadNotificationCount > 0 && <section className="account-notifications" aria-label="未读消息提醒" aria-busy={Boolean(notificationBusy)}>
+        <header><h2><Bell size={20} />消息提醒 <span>{unreadNotificationCount} 条未读</span></h2><button type="button" className="button small secondary" disabled={Boolean(notificationBusy)} onClick={() => readNotifications()}><CheckCircle size={19} />{notificationBusy === "all" ? "正在标记已读…" : "已读全部"}</button></header>
+        {notificationError && <p className="form-error" role="alert">{notificationError}</p>}
+        <div className="account-notification-stack">{unreadNotifications.map((notification) => <article key={notification.id}>
+          <button type="button" className="account-notification-open" disabled={Boolean(notificationBusy)} onClick={() => openNotification(notification)}><Bell size={21} weight="fill" /><span><strong>{notification.title}</strong><small>{notification.message}{notification.reason ? ` 原因：${notification.reason}` : ""}</small></span><ArrowRight size={18} /></button>
+          <button type="button" className="account-notification-dismiss" disabled={Boolean(notificationBusy)} aria-label={`标记为已读并关闭：${notification.title}`} title="标记为已读并关闭" onClick={() => readNotifications(notification)}><X size={20} /></button>
+        </article>)}</div>
+      </section>}
 
       {active === "overview" && <>
         <div className="account-metric-grid"><article><Brain size={22} /><span>正在处理</span><strong>{activeUploads}</strong><small>第二大脑任务</small></article><article><CheckCircle size={22} /><span>完成分析</span><strong>{completedUploads}</strong><small>可查看结果与反馈</small></article><article><Wallet size={22} /><span>账户余额</span><strong>{formatMoney(data?.balanceFen || 0)}</strong><small>{isShortVideoMember ? `其中短视频额度 ${formatMoney(data?.shortVideoPackage?.packageBalanceFen || 0)}` : "用于模型与工作流"}</small></article><article><ShieldCheck size={22} /><span>账号身份</span><strong>{identityLabel}</strong><small>{editionName}{isMember && subscription.currentPeriodEnd ? ` · 有效至 ${new Date(subscription.currentPeriodEnd).toLocaleDateString("zh-CN")}` : ""}</small></article></div>

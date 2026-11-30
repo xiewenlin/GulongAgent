@@ -34,6 +34,7 @@ import {
 } from "./security.js";
 import { createSiteOrDesktopChandlerAuthenticate } from "./desktop-auth.js";
 import { enforceRateLimit } from "./rate-limit.js";
+import { registerNotificationReadRoutes } from "./account-notifications.js";
 import {
   createMockPaymentUrl,
   paymentCapabilities,
@@ -4415,7 +4416,7 @@ app.get("/api/account/dashboard", async (c) => {
   const chandlerSubscriptionsPromise = chandlerAccessToken
     ? chandlerRequest("/v1/me/subscriptions", { accessToken: chandlerAccessToken, timeoutMs: 5_000 }).catch(() => null)
     : Promise.resolve(null);
-  const [user, subscription, wallet, uploads, feedback, payments, offlineOrders, minimax, notifications, chandlerSubscriptions] = await Promise.all([
+  const [user, subscription, wallet, uploads, feedback, payments, offlineOrders, minimax, notifications, notificationUnreadCount, chandlerSubscriptions] = await Promise.all([
     (await getCollection("users")).findOne({ _id: ownerId }),
     (await getCollection("subscriptions")).findOne({ ownerId }),
     (await getCollection("wallets")).findOne({ ownerId }),
@@ -4425,6 +4426,7 @@ app.get("/api/account/dashboard", async (c) => {
     (await getCollection("offlinePayments")).find({ ownerId }).sort({ createdAt: -1 }).limit(20).toArray(),
     (await getCollection("userConfigurations")).findOne({ ownerId, provider: "minimax" }),
     (await getCollection("notifications")).find({ ownerId }).sort({ createdAt: -1 }).limit(20).toArray(),
+    (await getCollection("notifications")).countDocuments({ ownerId, readAt: null }),
     chandlerSubscriptionsPromise,
   ]);
   const remoteSubscription = (chandlerSubscriptions?.subscriptions || []).find((item) => item.status === "active") || null;
@@ -4531,6 +4533,7 @@ app.get("/api/account/dashboard", async (c) => {
         createdAt: item.createdAt,
       })),
     ].sort((left, right) => new Date(right.createdAt) - new Date(left.createdAt)).slice(0, 30),
+    notificationUnreadCount,
     notifications: notifications.map((item) => ({
       id: item._id.toString(),
       type: item.type,
@@ -4666,17 +4669,7 @@ app.post("/api/account/avatar/:uploadId/complete", async (c) => {
   return c.json({ ok: true, avatar, updatedAt: now });
 });
 
-app.post("/api/account/notifications/:id/read", async (c) => {
-  const rejected = requireTrustedMutation(c); if (rejected) return rejected;
-  const auth = await authenticate(c); if (auth.error) return auth.error;
-  if (!ObjectId.isValid(c.req.param("id"))) return c.json({ code: "NOTIFICATION_NOT_FOUND", message: "消息不存在" }, 404);
-  const result = await (await getCollection("notifications")).updateOne(
-    { _id: new ObjectId(c.req.param("id")), ownerId: new ObjectId(auth.user.id) },
-    { $set: { readAt: new Date() } },
-  );
-  if (!result.matchedCount) return c.json({ code: "NOTIFICATION_NOT_FOUND", message: "消息不存在" }, 404);
-  return c.json({ ok: true });
-});
+registerNotificationReadRoutes(app, { authenticate, requireTrustedMutation, getCollection });
 
 app.get("/api/account/notifications", async (c) => {
   const auth = await authenticate(c); if (auth.error) return auth.error;
@@ -8920,7 +8913,7 @@ app.doc("/api/openapi.json", {
   openapi: "3.1.0",
   info: {
     title: "古龙 Gulong Agent Engine API",
-    version: "2.17.11",
+    version: "2.17.12",
     description: "已按 Chandler v3.9 与 PearAPI 统一接入升级：OAuth 应用密钥配置完成后，官网邮箱注册和已激活桌面客户端的邮箱/手机号注册均由官网服务端注入对应应用凭据，写入 Chandler 应用来源归因；client_secret 永不进入浏览器或桌面客户端。桌面端缺少归因凭据时故障关闭；官网公开邮箱注册按 Chandler 兼容合同保持可用但不伪造归因。邮箱和短信验证码统一为 6 位数字；服务端管理与支付调用使用受保护 API Key，线上收银仅支持微信单次付款，Webhook 使用原始请求体 HMAC-SHA256 验签并二次查询订单。网页版古龙 Agent 只允许管理员公布的 PearAPI 免费模型，令牌经 AES-256-GCM 加密保存且不会返回浏览器。普通会员由古龙维护月/年有效期，到期前 7 天每天提醒手动续费；实付额外赠送 10% 钱包余额，单次充值满 500 元同样赠送 10%。短视频包月固定月费 5999 元、年费 59999 元，只支持线下审核，审核后实付金额按 1:1 组成可到期套餐余额，不额外赠送；有效期内 MiniMaxH3 套餐余额归零后仍可无限生成，但不再扣费或分佣。所有入账、扣款、退款和分账均使用独立幂等流水。MiniMax H3 共享节点支持钱包预扣、幂等退款与 50% 节点分成、激活设备账号绑定、按能力原子领取、腾讯云 COS 输入下载和输出直传票据，并提供仅按绑定账户聚合的桌面收益接口；工作器领取 DTO 不含需求用户身份和内部计费信息。永久离线授权继续签发旧版 canonical RS256 回执，同时可选绑定 h3-hw-v2 加权硬件分类摘要；v2 上线前的已用授权支持高置信度、一次性、保留激活时间的同机重装迁移，服务端不保存任何原始硬件值。另提供第二大脑、工作流、发行版本、管理员经营分析与桌面同步接口。古龙开发者 API Key 仅在创建时显示一次；COS 下载链接默认 15 分钟失效。",
   },
   servers: [

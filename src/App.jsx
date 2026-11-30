@@ -15,7 +15,7 @@ import {
   UserCircle,
   X,
 } from "@phosphor-icons/react";
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, trackAnalyticsEvent } from "./api.js";
 import { AccountModal } from "./components/AccountModal.jsx";
 import { AccountDashboard } from "./components/AccountDashboard.jsx";
@@ -73,6 +73,14 @@ export function App() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [notificationCount, setNotificationCount] = useState(0);
+  const notificationVersion = useRef(0);
+  const notificationOwner = useRef(user?.id);
+  notificationOwner.current = user?.id;
+  const handleNotificationsRead = useCallback((result, ownerId) => {
+    if (notificationOwner.current !== ownerId) return;
+    notificationVersion.current += 1;
+    setNotificationCount(result.unread);
+  }, []);
   const [subscriptionLifecycle, setSubscriptionLifecycle] = useState(null);
   const [renewalOpen, setRenewalOpen] = useState(false);
   const [availableDeployment, setAvailableDeployment] = useState(null);
@@ -221,7 +229,12 @@ export function App() {
   useEffect(() => {
     if (!user) { setNotificationCount(0); return undefined; }
     let cancelled = false;
-    const refresh = () => apiFetch("/api/account/notifications").then((result) => { if (!cancelled) setNotificationCount(result.unread || 0); }).catch(() => {});
+    const refresh = () => {
+      const version = notificationVersion.current;
+      return apiFetch("/api/account/notifications").then((result) => {
+        if (!cancelled && version === notificationVersion.current) setNotificationCount(result.unread || 0);
+      }).catch(() => {});
+    };
     refresh();
     const timer = window.setInterval(refresh, 45_000);
     return () => { cancelled = true; window.clearInterval(timer); };
@@ -286,7 +299,7 @@ export function App() {
   let page;
   if (pathname === "/admin") page = <AdminPage user={user} openAuth={openAuth} />;
   else if (pathname === "/agent") page = <Suspense fallback={<main id="main-content" className="web-agent-page web-agent-gate section-shell"><span>GULONG WEB AGENT</span><h1>正在打开古龙网页版</h1><p>正在加载对话排版与实时流程组件…</p></main>}><WebAgentPage user={user} openAuth={openAuth} navigate={navigate} themeIcon={themeIcon} /></Suspense>;
-  else if (pathname === "/account") page = <AccountDashboard user={user} openAuth={openAuth} navigate={navigate} onUser={setUser} />;
+  else if (pathname === "/account") page = <AccountDashboard user={user} openAuth={openAuth} navigate={navigate} onUser={setUser} onNotificationsRead={handleNotificationsRead} />;
   else if (pathname === "/manual") page = <ProductManualPage navigate={navigate} />;
   else if (pathname === "/brain") page = <SecondBrainPage user={user} openAuth={openAuth} navigate={navigate} />;
   else if (pathname === "/worker") page = <WorkerPage key={route} user={user} openAuth={openAuth} navigate={navigate} />;
