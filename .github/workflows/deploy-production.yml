@@ -277,6 +277,9 @@ jobs:
       - name: Verify H3 no-charge contract without creating orders
         run: node scripts/verify-h3-no-charge-deployment.mjs --phase=active https://sologle.com https://111.229.70.235
 
+      - name: Verify H3 dispatch status route without accessing the queue
+        run: node scripts/verify-h3-dispatch-status-deployment.mjs https://sologle.com https://111.229.70.235
+
       - name: Verify WorkLucky contract and authentication on both targets
         run: node scripts/verify-worklucky-deployment.mjs https://sologle.com https://111.229.70.235
 

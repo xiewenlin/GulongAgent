@@ -8,6 +8,7 @@ import { createPresignedDownloadUrl, createPresignedPutUrl, deleteObject, ensure
 import { calculateH3ClaimPlan, createH3QueueCoordinator, H3_CLAIM_LEASE_MS, H3_LAN_REPORT_MAX_NODES, rankH3LanNodes } from "./h3-queue.js";
 import { boundedGlobalDispatchWait, compareSharedNodeLoad, NODE_REPORT_MAX_AGE_MS, normalizeGpuLoadReport, projectSharedNodeLoad, SHARED_NODE_SCHEDULING } from "./shared-node-scheduler.js";
 import { createCapabilitySlotCoordinator } from "./capability-slots.js";
+import { H3_ACCOUNT_BINDING_HEADER, registerH3DispatchStatusRoute } from "./h3-dispatch-status.js";
 import { localizeErrorMessage } from "../shared/error-messages.js";
 import { readGulongEngineEntitlement } from "./english-coach-products.js";
 import { computeGroupFilter, computeGroupsMatch, getUserComputeGroupId as readUserComputeGroupId, normalizeComputeGroupId } from "./compute-groups.js";
@@ -18,7 +19,7 @@ import {
   reserveShortVideoPackageAllowance,
 } from "./short-video-subscription.js";
 
-export const H3_ACCOUNT_BINDING_HEADER = "X-Gulong-Account-Binding";
+export { H3_ACCOUNT_BINDING_HEADER };
 export const H3_SHARED_MODEL = "minimax_h3_shared";
 export const H3_OUTPUT_RETENTION_MS = 24 * 60 * 60_000;
 export const H3_TASK_TIMEOUT_MULTIPLIER = 10;
@@ -1577,6 +1578,7 @@ export function registerH3SharedRoutes(app, dependencies) {
     return c.json({ conversationId: conversationId.toString(), messages: records.map((message) => publicH3ConversationMessage(message)), tasks: conversationTasks.map(publicH3ConversationTask) });
   });
 
+  registerH3DispatchStatusRoute(app, { getCollection });
   app.get("/api/h3/tasks/:id", async (c) => {
     const auth = await authenticate(c, { scopes: ["tasks:read"] }); if (auth.error) return auth.error;
     const id = c.req.param("id");
