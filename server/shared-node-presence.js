@@ -17,7 +17,7 @@ export async function readSharedNodeHeartbeats(getCollection, bindings, now) {
 
 export function projectSharedNodePresence(binding, heartbeats, now, unavailable = false) {
   const instant = +new Date(now);
-  const values = [binding.lastSeenAt, ...heartbeats.filter(row => String(row.bindingId) === String(binding._id) && row.nodeId === binding.nodeId).map(row => row.lastSeenAt)];
+  const values = [binding.h3PresenceAt, binding.lastSeenAt, ...heartbeats.filter(row => String(row.bindingId) === String(binding._id) && row.nodeId === binding.nodeId).map(row => row.lastSeenAt)];
   const times = values.filter(v => v != null).map(v => v instanceof Date ? +v : typeof v === "string" && /(?:Z|[+-]\d{2}:\d{2})$/.test(v) ? Date.parse(v) : NaN);
   const valid = times.filter(value => Number.isFinite(value) && value <= instant);
   const seen = valid.length ? Math.max(...valid) : null;

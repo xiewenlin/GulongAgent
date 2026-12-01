@@ -9,6 +9,7 @@ import { calculateH3ClaimPlan, createH3QueueCoordinator, H3_CLAIM_LEASE_MS, H3_L
 import { boundedGlobalDispatchWait, compareSharedNodeLoad, NODE_REPORT_MAX_AGE_MS, normalizeGpuLoadReport, projectSharedNodeLoad, SHARED_NODE_SCHEDULING } from "./shared-node-scheduler.js";
 import { createCapabilitySlotCoordinator } from "./capability-slots.js";
 import { H3_ACCOUNT_BINDING_HEADER, registerH3DispatchStatusRoute } from "./h3-dispatch-status.js";
+import { registerH3NodePresenceRoute } from "./h3-node-presence.js";
 import { localizeErrorMessage } from "../shared/error-messages.js";
 import { readGulongEngineEntitlement } from "./english-coach-products.js";
 import { computeGroupFilter, computeGroupsMatch, getUserComputeGroupId as readUserComputeGroupId, normalizeComputeGroupId } from "./compute-groups.js";
@@ -1334,7 +1335,7 @@ export function registerH3SharedRoutes(app, dependencies) {
     const previous = await bindings.findOne({ activationLicenseId: activation.record._id, nodeId });
     const binding = await bindings.findOneAndUpdate(
       { activationLicenseId: activation.record._id, nodeId },
-      { $set: { userId: user._id, emailSnapshot: email, nodeName, appVersion, activationDeviceId: activation.payload.deviceId, tokenHash, status: "active", revokedAt: null, updatedAt: now, lastVerifiedAt: now, ...(!previous || idText(previous.userId) !== idText(user._id) ? { computeGroupId: null } : {}) }, $setOnInsert: { createdAt: now } },
+      { $set: { userId: user._id, emailSnapshot: email, nodeName, appVersion, activationDeviceId: activation.payload.deviceId, tokenHash, status: "active", revokedAt: null, updatedAt: now, lastVerifiedAt: now, ...(!previous || idText(previous.userId) !== idText(user._id) ? { computeGroupId: null } : {}) }, $setOnInsert: { createdAt: now }, $unset: { h3PresenceAt: "" } },
       { upsert: true, returnDocument: "after" },
     );
     await audit(await getCollection("nodeAccountBindingAudits"), previous && previous.userId?.toString() !== user._id.toString() ? "rebound" : "bound", { bindingId: binding._id, userId: user._id, previousUserId: previous?.userId || null, activationLicenseId: activation.record._id, nodeId, nodeName, appVersion, ipFingerprint: ip });
@@ -1350,7 +1351,7 @@ export function registerH3SharedRoutes(app, dependencies) {
   app.post("/api/desktop/account-bindings/unbind", async (c) => {
     const auth = await authenticateBinding(c); if (auth.error) return auth.error;
     const now = new Date();
-    await (await getCollection("nodeAccountBindings")).updateOne({ _id: auth.binding._id, status: "active" }, { $set: { status: "revoked", revokedAt: now, updatedAt: now }, $unset: { tokenHash: "" } });
+    await (await getCollection("nodeAccountBindings")).updateOne({ _id: auth.binding._id, status: "active" }, { $set: { status: "revoked", revokedAt: now, updatedAt: now }, $unset: { tokenHash: "", h3PresenceAt: "" } });
     await audit(await getCollection("nodeAccountBindingAudits"), "unbound", { bindingId: auth.binding._id, userId: auth.user._id, nodeId: auth.binding.nodeId, ipFingerprint: fingerprintIp(c.req.header("x-forwarded-for") || "local") });
     return c.json({ ok: true, revoked_at: now.toISOString() });
   });
@@ -1579,6 +1580,7 @@ export function registerH3SharedRoutes(app, dependencies) {
   });
 
   registerH3DispatchStatusRoute(app, { getCollection });
+  registerH3NodePresenceRoute(app, { getCollection });
   app.get("/api/h3/tasks/:id", async (c) => {
     const auth = await authenticate(c, { scopes: ["tasks:read"] }); if (auth.error) return auth.error;
     const id = c.req.param("id");

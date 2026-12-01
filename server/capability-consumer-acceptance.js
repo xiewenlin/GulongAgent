@@ -111,7 +111,7 @@ export function registerCapabilityConsumerAcceptanceRoutes(app, dependencies) {
       ...(keyword ? { $or: ["nodeName", "deviceName", "nodeId"].map((field) => ({ [field]: { $regex: keyword, $options: "i" } })) } : {}),
     };
     const bindings = await (await getCollection("nodeAccountBindings")).find(filter, {
-      projection: { _id: 1, nodeId: 1, nodeName: 1, deviceName: 1, userId: 1, computeGroupId: 1, updatedAt: 1, status: 1, revokedAt: 1, lastSeenAt: 1 },
+      projection: { _id: 1, nodeId: 1, nodeName: 1, deviceName: 1, userId: 1, computeGroupId: 1, updatedAt: 1, status: 1, revokedAt: 1, lastSeenAt: 1, h3PresenceAt: 1 },
     }).sort({ updatedAt: -1, _id: -1 }).limit(input.limit).toArray();
     const instant = new Date(now()); let heartbeats = [], presenceUnavailable = false;
     try { heartbeats = await (dependencies.readNodeHeartbeats || readSharedNodeHeartbeats)(getCollection, bindings, instant); }
@@ -149,7 +149,7 @@ export function registerCapabilityConsumerAcceptanceRoutes(app, dependencies) {
 
   if (openapi !== false && app.openAPIRegistry) {
     app.openAPIRegistry.registerPath({ method: "get", path: bindingsPath, tags: ["Consumer Acceptance"], summary: "管理员搜索可登记验收的有效节点绑定", security: [{ sessionCookie: [] }],
-      description: "仅管理员可查询 active 且未撤销的绑定。node_id 精确匹配，q 按节点名、设备名或节点 ID 进行字面量模糊搜索；最多50条。online/online_status取绑定最后心跳、统一消费者上报与自动库存上报中的服务端时间，最近3分钟为在线；缺心跳/超时离线，读取异常或异常时间未知。checked_at为服务器快照时间，online_expires_at用于页面自动过期；不取updatedAt/激活/验收通过当在线。仅管理员显示，不代表GPU空闲/模型准入/派单资格，不触发任务。绝不返回邮箱、令牌摘要或凭据，不缓存。",
+      description: "仅管理员可查询 active 且未撤销的绑定。node_id 精确匹配，q 按节点名、设备名或节点 ID 进行字面量模糊搜索；最多50条。online/online_status取独立 H3 心跳、旧节点心跳、统一消费者上报与自动库存上报中最新的服务端时间，最近3分钟为在线；缺心跳/超时离线，读取异常或异常时间未知。checked_at为服务器快照时间，online_expires_at用于页面自动过期；不取updatedAt/激活/验收通过当在线。仅管理员显示，不代表GPU空闲/模型准入/派单资格，不触发任务。绝不返回邮箱、令牌摘要或凭据，不缓存。",
       request: { query: bindingQuerySchema },
       responses: { 200: { description: "绑定与只读心跳状态列表", content: { "application/json": { schema: z.object({ checked_at: z.iso.datetime(), heartbeat_window_seconds: z.number().int(), presence_unavailable: z.boolean(), bindings: z.array(z.object({
         binding_id: z.string(), node_id: z.string(), node_name: z.string().nullable(), user_id: z.string().nullable(), compute_group_id: z.string().nullable(),

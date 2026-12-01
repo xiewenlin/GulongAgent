@@ -93,6 +93,16 @@ async function readBindings(f, suffix = "") {
   return { status: response.status, headers: response.headers, body: await response.json() };
 }
 
+test("the administrator directory reads the dedicated presence field and exposes only derived status", async () => {
+  const f = fixture();
+  f.rows.nodeAccountBindings[0].h3PresenceAt = new Date(+NOW - 45_000);
+  const result = await readBindings(f);
+  assert.equal(result.body.bindings[0].online_status, "online");
+  assert.equal(result.body.bindings[0].last_seen_at, new Date(+NOW - 45_000).toISOString());
+  assert.equal(result.body.bindings[0].h3PresenceAt, undefined);
+  assert.equal(f.hooks.bindingProjection.h3PresenceAt, 1);
+});
+
 
 function seed(f, input = payload()) {
   const record = {
