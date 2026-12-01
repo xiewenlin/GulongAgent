@@ -15,6 +15,7 @@ const DEFAULT_THEME = { accent: "#ad4f2b", ink: "#382414", fontSize: 16 };
 const PREFIX = "gulong:kanban:v1:";
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const TOKEN = /^kb_[A-Za-z0-9_-]{43}$/;
+const JOIN_TOKEN = /^ki_[A-Za-z0-9_-]{43}$/;
 const enc = encodeURIComponent;
 const base = id => "/api/kanban/boards/" + enc(id);
 const memberName = (board, task) => task.assigneeName || board?.members.find(m => m.id === task.assigneeId)?.name || "未指派";
@@ -40,19 +41,26 @@ function keep(key, value, session = false) {
 function removePending(id) {
   try { window.sessionStorage.removeItem(PREFIX + id + ":pending"); } catch { /* storage may be disabled */ }
 }
+function removeJoin(id) {
+  try { window.sessionStorage.removeItem(PREFIX + id + ":join"); } catch { /* storage may be disabled */ }
+}
 function startSession() {
   const path = window.location.pathname.match(/^\/kanban(?:\/([A-Za-z0-9_-]+))?\/?$/);
   const explicit = path?.[1];
   const id = explicit || (path && read("last"));
   if (!id || !ID.test(id)) return { id: "", token: "", pending: "" };
-  const fromHash = explicit && new URLSearchParams(window.location.hash.slice(1)).get("invite");
+  const fragment = new URLSearchParams(window.location.hash.slice(1));
+  const fromHash = explicit && fragment.get("invite");
+  const fromJoin = explicit && fragment.get("join");
   const pending = TOKEN.test(fromHash || "") ? fromHash : read(id + ":pending", true) || "";
   const token = [read(id + ":owner"), pending, read(id + ":member")].find(t => TOKEN.test(t || "")) || "";
-  return { id, token, pending: TOKEN.test(pending) ? pending : "" };
+  const join = JOIN_TOKEN.test(fromJoin || "") ? fromJoin : read(id + ":join", true) || "";
+  return { id, token, pending: TOKEN.test(pending) ? pending : "", join: JOIN_TOKEN.test(join) ? join : "" };
 }
 function cleanLocation(id) {
   window.history.replaceState(window.history.state, "", "/kanban/" + enc(id));
 }
+const shareUrl = (id, kind, token) => window.location.origin + "/kanban/" + enc(id) + "#" + kind + "=" + enc(token);
 function describe(error) {
   if (error.detail) return error.detail;
   if (error.status === 409) return "看板已有人更新，本次未保存。请查看最新内容后重新提交。";
@@ -144,33 +152,59 @@ function CreateTeam({ submit, busy }) {
     <div className="kb-actions"><button className="kb-primary" disabled={busy || !team.trim() || !name.trim()}>{busy ? "正在创建…" : "创建团队"}</button></div>
   </form>;
 }
-function TeamPanel({ board, invite, add, busy }) {
-  const [name, setName] = useState("");
+function ShareCode({ share }) {
   const [qr, setQr] = useState("");
   const [copy, setCopy] = useState("");
   useEffect(() => {
     let live = true; setQr(""); setCopy("");
-    if (invite) QRCode.toDataURL(invite.link, { width: 224, margin: 4, errorCorrectionLevel: "M" })
+    QRCode.toDataURL(share.link, { width: 224, margin: 4, errorCorrectionLevel: "M" })
       .then(uri => { if (live) setQr(uri); }).catch(() => { if (live) setCopy("二维码不可用，请复制邀请链接。"); });
     return () => { live = false; };
-  }, [invite]);
+  }, [share.link]);
+  return <section className="kb-invite">
+    <h3>{share.title}</h3><p>{share.note}</p>
+    {qr && <img width="168" height="168" src={qr} alt={share.qrLabel} />}
+    <label>{share.label}<input type="text" readOnly value={share.link} onFocus={e => e.target.select()} /></label>
+    <div className="kb-share-actions">
+      {share.open && <a className="kb-secondary" href={share.link} target="_blank" rel="noopener noreferrer">打开团队看板</a>}
+      <button className="kb-secondary" type="button" onClick={async () => {
+        try { await navigator.clipboard.writeText(share.link); setCopy("链接已复制。"); }
+        catch { setCopy("无法自动复制，请选中上方链接并手动复制。"); }
+      }}><Copy /> 复制链接</button>
+    </div>
+    <p role="status">{copy}</p>
+  </section>;
+}
+function TeamPanel({ board, invite, add, issue, myAccess, busy }) {
+  const [name, setName] = useState("");
   return <>
     <ul className="kb-roster">{board.members.map(m => <li key={m.id}><User /><span>{m.name}</span>{m.id === board.self.id && <small>我 · {board.self.role === "owner" ? "创建者" : "成员"}</small>}</li>)}</ul>
     {board.self.role === "owner" ? <form className="kb-form" onSubmit={async e => { e.preventDefault(); if (name.trim() && await add(name.trim())) setName(""); }}>
-      <label>邀请新成员<input required value={name} maxLength={40} placeholder="输入成员姓名" onChange={e => setName(e.target.value)} /></label>
-      <button className="kb-secondary" disabled={busy || !name.trim()}><Plus /> 生成专属邀请</button>
+      <label>成员姓名<input required value={name} maxLength={40} placeholder="输入成员姓名" onChange={e => setName(e.target.value)} /></label>
+      <button className="kb-secondary" disabled={busy || !name.trim()}><Plus /> 添加成员</button>
     </form> : <p className="kb-hint">只有团队创建者可以添加成员。</p>}
-    {invite && <section className="kb-invite"><h3>{invite.name}的专属邀请</h3>
-      <p>仅发送给本人。持有此链接即可使用该成员身份；请在关闭本窗口前保存。</p>
-      {qr && <img width="168" height="168" src={qr} alt="成员专属邀请二维码" />}
-      <label>邀请链接<input type="text" readOnly value={invite.link} onFocus={e => e.target.select()} /></label>
-      <button className="kb-secondary" type="button" onClick={async () => {
-        try { await navigator.clipboard.writeText(invite.link); setCopy("邀请链接已复制。"); }
-        catch { setCopy("无法自动复制，请选中上方链接并手动复制。"); }
-      }}><Copy /> 复制链接</button><p role="status">{copy}</p>
+    {board.self.role === "owner" && <section className="kb-form kb-join-option">
+      <h3>让成员自行加入</h3>
+      <p className="kb-hint">无需预填姓名。邀请有效期 7 天；生成新邀请后，旧邀请失效，已加入的成员不受影响。</p>
+      <button type="button" className="kb-secondary" disabled={busy} onClick={issue}>生成团队邀请</button>
     </section>}
+    {board.self.role === "member" && <button type="button" className="kb-secondary" onClick={myAccess}>我的访问链接</button>}
+    {invite && <ShareCode key={invite.link} share={invite} />}
   </>;
 }
+function JoinTeam({ submit, busy }) {
+  const [name, setName] = useState("");
+  return <form className="kb-form" onSubmit={e => { e.preventDefault(); if (name.trim()) submit(name.trim()); }}>
+    <p className="kb-hint">填写显示给团队成员的姓名即可加入，无需注册。</p>
+    <label>你的姓名<input autoFocus required maxLength={40} value={name} onChange={e => setName(e.target.value)} placeholder="团队成员如何称呼你？" /></label>
+    <div className="kb-actions"><button className="kb-primary" disabled={busy || !name.trim()}>{busy ? "正在加入…" : "加入团队"}</button></div>
+  </form>;
+}
+const memberShare = (id, token) => ({
+  title: "你的团队看板访问凭据", label: "团队看板链接", qrLabel: "团队看板访问二维码",
+  note: "点击链接或在另一台设备扫码，即可用你的成员身份打开看板。请私下保存，不要转发给他人。",
+  link: shareUrl(id, "invite", token), open: true,
+});
 function ThemePanel({ theme, owner, busy, save }) {
   const [draft, setDraft] = useState(() => ({ ...DEFAULT_THEME, ...theme }));
   return <form className="kb-form" onSubmit={e => { e.preventDefault(); save(draft); }}>
@@ -235,6 +269,9 @@ export default function KanbanPage() {
     commitBoard(data.board); setConnection(""); return data.board;
   }, [commitBoard]);
   useEffect(() => {
+    if (session.join && window.location.hash && keep(session.id + ":join", session.join, true)) cleanLocation(session.id);
+  }, [session.id, session.join]);
+  useEffect(() => {
     if (!session.id || !session.token) return;
     const ctrl = new AbortController();
     if (session.pending && window.location.hash && keep(session.id + ":pending", session.pending, true)) cleanLocation(session.id);
@@ -247,12 +284,14 @@ export default function KanbanPage() {
         if (!latest) return;
         const saved = keep(session.id + ":" + latest.self.role, session.token);
         keep("last", session.id);
-        if (saved) { removePending(session.id); if (window.location.hash || window.location.pathname === "/kanban") cleanLocation(session.id); }
+        if (saved) { removePending(session.id); removeJoin(session.id); if (window.location.hash || window.location.pathname === "/kanban") cleanLocation(session.id); }
         else setWarning("浏览器未允许保存身份。请保留此页面与个人邀请链接。");
       } catch (e) {
         if (ctrl.signal.aborted) return;
         if ([401,403,404].includes(e.status) && session.pending && session.pending !== session.token) {
           setSession({ ...session, token: session.pending }); setBoard(null);
+        } else if ([401,403,404].includes(e.status) && session.join) {
+          setBoard(null); setConnection(""); setSession({ ...session, token: "", pending: "" });
         } else {
           if ([401,403,404].includes(e.status)) setBoard(null);
           setConnection(describe(e));
@@ -295,6 +334,15 @@ export default function KanbanPage() {
     if (!keep(res.boardId + ":owner", res.token)) setWarning("团队已创建，但身份未能永久保存。请保持本页打开。");
     keep("last", res.boardId); cleanLocation(res.boardId);
     setBoard(null); select(""); setConnection(""); setSession({ id: res.boardId, token: res.token, pending: "" }); close();
+  });
+  const joinTeam = name => perform(async () => {
+    if (!keep("storage-check", "ok")) { setNotice("请允许浏览器保存网站数据，再加入团队。"); return; }
+    const res = await request(base(session.id) + "/join", session.join, { method: "POST", data: { name } });
+    if (res.boardId !== session.id || !TOKEN.test(res.token)) throw new Error("Invalid join response");
+    if (!keep(res.boardId + ":member", res.token)) setWarning("浏览器未允许保存身份，请复制链接或保存二维码。");
+    keep("last", res.boardId); removeJoin(res.boardId); cleanLocation(res.boardId);
+    setBoard(null); select(""); setConnection(""); setSession({ id: res.boardId, token: res.token, pending: "" });
+    open({ type: "memberAccess", share: memberShare(res.boardId, res.token) });
   });
   const move = (task, status, revision = board?.revision) => {
     if (!task || !board || status === task.status) return;
@@ -349,17 +397,29 @@ export default function KanbanPage() {
         {!list.length && <p className="kb-empty">{loading ? "正在整理任务…" : board ? "暂无" + name + "任务" : "暂无任务"}</p>}</div>
       </section>;
     })}</section></main></div>
-    {modal && <Modal key={modal.type} busy={busy} title={{create:"创建团队",team:"团队管理",theme:"看板外观",history:"历史记录",historical:"历史任务详情",detail:"任务详情",editor:modal.task ? "编辑任务" : "新建任务"}[modal.type]}
+    {!modal && session.join && !session.token && <Modal title="加入敏捷看板团队" busy={busy}
+      onClose={() => { removeJoin(session.id); cleanLocation(session.id); setSession({ ...session, join: "" }); setNotice(""); }}>
+      {alert}<JoinTeam busy={busy} submit={joinTeam} />
+    </Modal>}
+    {modal && <Modal key={modal.type} busy={busy} title={{create:"创建团队",team:"团队管理",theme:"看板外观",history:"历史记录",historical:"历史任务详情",detail:"任务详情",memberAccess:"已加入 · 团队看板",editor:modal.task ? "编辑任务" : "新建任务"}[modal.type]}
       onClose={() => modal.type === "historical" ? open({ type: "history" }) : close()}>
       {alert}{connection && <p role="status" className="kb-hint">{connection}</p>}
       {modal.type === "create" && <CreateTeam busy={busy} submit={makeTeam} />}
+      {modal.type === "memberAccess" && <ShareCode share={modal.share} />}
       {board && <>
         {modal.type === "detail" && (liveDetail ? <TaskDetails board={board} task={liveDetail} onEdit={() => open({ type:"editor", task: liveDetail, revision: board.revision })} /> : <p>任务已不存在。</p>)}
         {modal.type === "editor" && <TaskEditor board={board} task={modal.task} status={modal.status} assignee={modal.task ? "" : selected} revision={modal.revision} conflict={conflict} busy={busy}
           onSave={(fields, revision) => Object.keys(fields).length ? write(modal.task ? "/tasks/" + enc(modal.task.id) : "/tasks", modal.task ? "PATCH" : "POST", fields, revision, close) : close()} />}
-        {modal.type === "team" && <TeamPanel board={board} busy={busy} invite={invite} add={name => write("/members", "POST", { name }, board.revision, res => {
-          setInvite({ name: res.member.name, link: window.location.origin + "/kanban/" + enc(board.id) + "#invite=" + enc(res.token) });
-        })} />}
+        {modal.type === "team" && <TeamPanel board={board} busy={busy} invite={invite}
+          myAccess={() => setInvite(memberShare(board.id, session.token))}
+          issue={() => write("/join-invite", "POST", {}, board.revision, res => {
+            setInvite({ title:"团队邀请已生成", note:"持有此邀请的人可填写自己的姓名加入团队，请只发给预期成员。",
+              label:"团队邀请链接", qrLabel:"团队邀请二维码", link:shareUrl(board.id, "join", res.token) });
+          })}
+          add={name => write("/members", "POST", { name }, board.revision, res => {
+            setInvite({ title:res.member.name + "的专属邀请", note:"成员已添加。此链接代表该成员的身份，请只发给本人。",
+              label:"邀请链接", qrLabel:"成员专属邀请二维码", link:shareUrl(board.id, "invite", res.token) });
+          })} />}
         {modal.type === "theme" && <ThemePanel key={conflict ? board.revision : "draft"} theme={board.theme} owner={board.self.role === "owner"} busy={busy}
           save={newTheme => write("/theme", "PATCH", { theme: newTheme }, conflict ? board.revision : modal.revision, close)} />}
         {modal.type === "history" && <HistoryPanel session={session} board={board} filter={historyFilter} update={setHistoryFilter} openTask={task => open({ type:"historical", task })} />}

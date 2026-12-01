@@ -161,6 +161,8 @@
 .kb-invite { display: grid; justify-items: start; gap: .65em; padding-top: 1em; margin-top: 1em; border-top: 1px solid var(--kb-line); }
 .kb-invite label { width: 100%; }
 .kb-invite img { background: white; border: 1px solid var(--kb-line); border-radius: 10px; }
+.kb-page .kb-join-option { border-top: 1px solid var(--kb-line); margin-top: 1em; padding-top: 1em; }
+.kb-share-actions { display: flex; flex-wrap: wrap; gap: .55em; }
 .kb-theme-sample { padding: .75em; border-left: 4px solid; background: var(--kb-card); }
 .kb-page .kb-history { display: grid; gap: .45em; margin-top: 1em; }
 .kb-page .kb-history button { width: 100%; padding: .65em .8em; display: grid; gap: .25em; border: 1px solid var(--kb-line); border-radius: 9px; text-align: left; background: var(--kb-card); overflow-wrap: anywhere; }

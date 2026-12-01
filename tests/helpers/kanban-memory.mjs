@@ -7,7 +7,8 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
   const limits = new Map();
   let lane = Promise.resolve(), failEvent = false;
   const matches = (doc, query) => Object.entries(query).every(([k, v]) =>
-    k === "members.tokenHash" ? doc.members?.some((m) => m.tokenHash === v) : doc[k] === v);
+    k === "members.tokenHash" ? doc.members?.some((m) => m.tokenHash === v) :
+      k === "joinInvite.tokenHash" ? doc.joinInvite?.tokenHash === v : doc[k] === v);
   const deps = {
     now, fingerprintIp: () => "memory-client",
     isTrustedBrowserRequest: (c) => !c.req.header("origin") || c.req.header("origin") === new URL(c.req.url).origin,

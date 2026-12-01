@@ -106,3 +106,40 @@ test("anonymous intake applies origin, size, field, and shared rate limits", asy
   assert.equal((await h.req("POST", base, null, body)).status, 429);
   assert.equal(h.collections.kanbanBoards.size, 10);
 });
+
+test("self-join invitations are board-scoped, non-reading, and members get private access", async () => {
+  const h = harness(), a = await h.create(), b = await h.create();
+  const issue = await h.req("POST", a.path + "/join-invite", a.token, { revision: 1 });
+  assert.equal(issue.status, 201); assert.match(issue.data.token, /^ki_[\w-]{43}$/);
+  assert.ok(!JSON.stringify(h.collections.kanbanBoards.get(a.id)).includes(issue.data.token));
+  const register = (name) => h.req("POST", a.path + "/join", issue.data.token, { name });
+  for (const path of [a.path, a.path + "/history?date=2026-11-30"]) assert.equal((await h.req("GET", path, issue.data.token)).status, 404);
+  assert.equal((await h.req("POST", b.path + "/join", issue.data.token, { name: "跨团队" })).status, 404);
+  assert.equal((await h.req("POST", a.path + "/join", a.token, { name: "旧令牌" })).status, 404);
+  assert.equal((await register(" ")).status, 400);
+  assert.equal((await h.req("POST", a.path + "/join", issue.data.token, { name: "冒充", role: "owner" })).status, 400);
+  assert.equal((await h.req("POST", a.path + "/join", issue.data.token, { name: "跨域" }, { "sec-fetch-site": "cross-site" })).status, 403);
+  const pair = await Promise.all([register("自行加入"), register("自行加入")]);
+  assert.deepEqual(pair.map(r => r.status).sort(), [201, 409]);
+  const { data } = pair.find(r => r.status === 201);
+  assert.equal(data.boardId, a.id); assert.match(data.token, /^kb_/);
+  assert.deepEqual((await h.req("GET", a.path, data.token)).data.board.self, { role: "member", id: data.member.id });
+  const ownerBoard = (await h.req("GET", a.path, a.token)).data.board;
+  assert.equal(ownerBoard.members.length, 2); assert.ok(!("joinInvite" in ownerBoard));
+  assert.equal((await h.req("POST", a.path + "/join-invite", data.token, { revision: 3 })).status, 403);
+  assert.equal((await register("另一成员")).status, 201);
+});
+
+test("generating a new invite revokes only the previous invite and expires at its own deadline", async () => {
+  const h = harness(), a = await h.create();
+  const issue = (revision) => h.req("POST", a.path + "/join-invite", a.token, { revision });
+  const join = (token, name) => h.req("POST", a.path + "/join", token, { name });
+  const one = await issue(1), joined = await join(one.data.token, "已加入");
+  assert.equal(joined.status, 201);
+  const two = await issue(3);
+  assert.equal(two.status, 201);
+  assert.equal((await join(one.data.token, "迟到")).data.code, "JOIN_INVITE_INVALID");
+  assert.equal((await h.req("GET", a.path, joined.data.token)).status, 200);
+  h.setClock(new Date(two.data.expiresAt).toISOString());
+  assert.equal((await join(two.data.token, "过期")).status, 404);
+});

@@ -8,6 +8,7 @@ const THEME = { accent: "#ad4f2b", ink: "#382414", fontSize: 16 };
 const STATUSES = new Set(["todo", "doing", "done"]);
 const generateToken = () => "kb_" + randomBytes(32).toString("base64url");
 const digest = (s) => createHash("sha256").update("kanban:v1:").update(s).digest("hex");
+const joinHash = (s) => createHash("sha256").update("kanban:join:v1:").update(s).digest("hex");
 class BoardError extends Error {
   constructor(code, message, status = 400) { super(message); Object.assign(this, { code, status }); }
 }
@@ -15,6 +16,13 @@ function fail(code, message, status) { throw new BoardError(code, message, statu
 function notFound() { fail("BOARD_NOT_FOUND", "此看板不存在，或邀请凭据无效", 404); }
 function conflict() { fail("REVISION_CONFLICT", "看板已被其他成员更新，请刷新后重试", 409); }
 const publicMember = ({ id, name }) => ({ id, name });
+function newMember(board, name) {
+  const key = (s) => s.normalize("NFKC").toLowerCase();
+  if (board.members.some((m) => key(m.name) === key(name))) fail("DUPLICATE_MEMBER", "已有同名成员，请换一个显示名", 409);
+  if (board.members.length >= 100) fail("MEMBER_LIMIT", "团队成员已达 100 人上限", 409);
+  const token = generateToken();
+  return { token, member: { id: randomUUID(), name, role: "member", tokenHash: digest(token) } };
+}
 function boardView(board, self) {
   return {
     id: board._id, teamName: board.teamName, revision: board.revision, theme: board.theme,
@@ -175,12 +183,44 @@ export function registerKanbanRoutes(app, deps = {}) {
   }
   route("post", "/:id/members", (c) => mutation(c, { owner: true, status: 201 }, (body, board) => {
     fields(body, ["name", "revision"]);
-    const name = text(body.name, 40, "成员姓名"), key = (s) => s.normalize("NFKC").toLowerCase();
-    if (board.members.some((m) => key(m.name) === key(name))) fail("DUPLICATE_MEMBER", "已有同名成员，请换一个显示名", 409);
-    if (board.members.length >= 100) fail("MEMBER_LIMIT", "团队成员已达 100 人上限", 409);
-    const token = generateToken(), member = { id: randomUUID(), name, role: "member", tokenHash: digest(token) };
+    const { token, member } = newMember(board, text(body.name, 40, "成员姓名"));
     return { set: { members: [...board.members, member] }, response: { member: publicMember(member), token } };
   }));
+  route("post", "/:id/join-invite", (c) => mutation(c, { owner: true, status: 201 }, (body) => {
+    fields(body, ["revision"]);
+    const token = "ki_" + randomBytes(32).toString("base64url");
+    const expiresAt = now().getTime() + 7 * DAY;
+    return { set: { joinInvite: { tokenHash: joinHash(token), expiresAt } }, response: { token, expiresAt } };
+  }));
+  route("post", "/:id/join", async (c) => {
+    const id = c.req.param("id"), match = /^Bearer (ki_[A-Za-z0-9_-]{43})$/.exec(c.req.header("authorization") || "");
+    const invalid = () => fail("JOIN_INVITE_INVALID", "邀请无效或已过期，请向创建者索取最新邀请", 404);
+    if (!ID.test(id || "") || !match) invalid();
+    const body = await readJson(c);
+    fields(body, ["name"]);
+    const name = text(body.name, 40, "成员姓名"), invited = { _id: id, "joinInvite.tokenHash": joinHash(match[1]) };
+    const boards = await collection("kanbanBoards");
+    const getBoard = async (session) => {
+      const board = await boards.findOne(invited, { session });
+      if (!board || !(board.joinInvite.expiresAt > now().getTime())) invalid();
+      return board;
+    };
+    // Unauthenticated/incorrect tokens do not consume this team's write quota.
+    await getBoard();
+    const ip = (c.req.header("x-forwarded-for") || "local").split(",")[0].trim().slice(0, 80);
+    await limit("join-ip:" + await fingerprint(ip), 30);
+    await limit("join:" + id, 120);
+    const result = await transact(async (session) => {
+      const board = await getBoard(session);
+      const { token, member } = newMember(board, name);
+      const updated = await boards.updateOne({ ...invited, revision: board.revision },
+        { $set: { members: [...board.members, member], revision: board.revision + 1,
+          updatedAt: new Date(Math.max(now().getTime(), board.updatedAt.getTime())) } }, { session });
+      if (updated.matchedCount !== 1) conflict();
+      return { boardId: id, token, member: publicMember(member) };
+    });
+    return c.json(result, 201);
+  });
   route("patch", "/:id/theme", (c) => mutation(c, { owner: true }, (body, board) => {
     fields(body, ["theme", "revision"]); fields(body.theme, ["accent", "ink", "fontSize"]);
     const { accent, ink, fontSize } = { ...board.theme, ...body.theme };
