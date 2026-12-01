@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 // Used only by unit tests and the explicitly loopback-only QA entry point.
 // This adapter has no filesystem/network/database dependencies.
 export function createKanbanMemory({ now = () => new Date() } = {}) {
-  const collections = { kanbanBoards: new Map(), kanbanTaskEvents: new Map() };
+  const collections = { kanbanBoards: new Map(), kanbanTaskEvents: new Map(), kanbanPlans: new Map(), kanbanPlanEvents: new Map() };
   const limits = new Map();
   let lane = Promise.resolve(), failEvent = false;
   const matches = (doc, query) => Object.entries(query).every(([k, v]) =>
-    k === "members.tokenHash" ? doc.members?.some((m) => m.tokenHash === v) :
+    k === "$or" ? v.some(condition => matches(doc, condition)) :
+      k === "members.tokenHash" ? doc.members?.some((m) => m.tokenHash === v) :
+      k === "members.login.tokenHash" ? doc.members?.some((m) => m.login?.tokenHash === v) :
       k === "joinInvite.tokenHash" ? doc.joinInvite?.tokenHash === v : doc[k] === v);
   const deps = {
     now, fingerprintIp: () => "memory-client",
@@ -22,7 +24,7 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
       const run = lane.then(async () => {
         // Stage just the touched documents. Readers never see an uncommitted update,
         // and concurrent single-document board creations are not lost on commit.
-        const pending = { kanbanBoards: new Map(), kanbanTaskEvents: new Map() };
+        const pending = Object.fromEntries(Object.keys(collections).map(name => [name, new Map()]));
         const result = await fn({ pending });
         for (const [name, changes] of Object.entries(pending)) {
           for (const [id, doc] of changes) {
@@ -46,7 +48,7 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
           return doc && matches(doc, query) ? structuredClone(doc) : null;
         },
         async insertOne(doc, opts) {
-          if (name === "kanbanTaskEvents") {
+          if (name === "kanbanTaskEvents" || name === "kanbanPlanEvents") {
             assert.ok(opts?.session?.pending); if (failEvent) throw Error("injected journal failure");
           }
           assert.ok(!read(doc._id, opts)); write(doc, opts);
@@ -65,11 +67,15 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
             const keys = Object.keys(update.$set);
             assert.ok(keys.length === 1 && /^appearances\.[0-9a-f-]+$/.test(keys[0]));
             const memberId = keys[0].split(".")[1];
-            assert.ok(doc.members.some(m => m.id === memberId && m.tokenHash === query["members.tokenHash"]));
+            assert.ok(doc.members.some(m => m.id === memberId && matches({ members: [m] }, { $or: query.$or })));
             write({ ...doc, appearances: { ...doc.appearances, [memberId]: update.$set[keys[0]] } }, opts);
             return { matchedCount: 1 };
           }
           write({ ...doc, ...update.$set }, opts); return { matchedCount: 1 };
+        },
+        find(query) {
+          return { sort() { return { limit(n) { return { toArray: async () => [...collections[name].values()]
+            .filter(row => matches(row, query)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b._id.localeCompare(a._id)).slice(0, n) }; } }; } };
         },
         aggregate(pipeline) {
           const [{ $match }, sort, group, replace, finalSort] = pipeline;

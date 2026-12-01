@@ -1,4 +1,5 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
 import { KANBAN_PRESETS } from "../shared/kanban-appearances.mjs";
 
 const BASE = "/api/kanban/boards";
@@ -11,6 +12,16 @@ const NEXT_LANE = new Map([["todo", "doing"], ["doing", "done"], ["done", "todo"
 const generateToken = () => "kb_" + randomBytes(32).toString("base64url");
 const digest = (s) => createHash("sha256").update("kanban:v1:").update(s).digest("hex");
 const joinHash = (s) => createHash("sha256").update("kanban:join:v1:").update(s).digest("hex");
+const stretch = promisify(scrypt);
+const dummySalt = randomBytes(16).toString("hex");
+const derive = async (password, salt) => {
+  const key = await stretch(JSON.stringify(password), salt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+  return { verifier: key.subarray(0, 32), token: "kb_" + key.subarray(32).toString("base64url") };
+};
+const userKey = (username) => digest("login:" + JSON.stringify(username));
+const hasToken = (member, hash) => member.tokenHash === hash || member.login?.tokenHash === hash;
+const membership = (hash) => ({ $or: [{ "members.tokenHash": hash }, { "members.login.tokenHash": hash }] });
+const canPlanMonth = role => role === "owner" || role === "admin";
 class BoardError extends Error {
   constructor(code, message, status = 400) { super(message); Object.assign(this, { code, status }); }
 }
@@ -32,13 +43,38 @@ function boardView(board, self) {
   const appearance = board.appearances?.[self.id];
   return {
     id: board._id, teamName: board.teamName, revision: board.revision, theme: board.theme,
-    members: board.members.map(publicMember), tasks: board.tasks.map(taskWithProgress), self: { id: self.id, role: self.role },
+    ownerId: board.members.find(m => m.role === "owner")?.id,
+    members: board.members.map(m => ({ ...publicMember(m), ...(m.role === "admin" ? { role: "admin" } : {}) })),
+    tasks: board.tasks.map(taskWithProgress), self: { id: self.id, role: self.role, ...(self.login ? { username: self.login.username } : {}) },
     ...(appearance ? { appearance } : {}),
   };
 }
 function fields(input, allowed) {
   if (input === null || typeof input !== "object" || Array.isArray(input) ||
       Object.keys(input).some((k) => !allowed.includes(k))) fail("INVALID_FIELDS", "请求包含不支持的字段");
+}
+function loginFields(body, allowCurrent = false) {
+  fields(body, allowCurrent ? ["username", "password", "currentPassword"] : ["username", "password"]);
+  for (const key of ["username", "password"]) {
+    if (typeof body[key] !== "string" || !body[key].length) fail("LOGIN_FIELDS_REQUIRED", "请输入用户名和密码");
+  }
+  if ("currentPassword" in body && typeof body.currentPassword !== "string") fail("LOGIN_FIELDS_REQUIRED", "请输入当前密码");
+  return body;
+}
+function verifyKey(expected, actual) {
+  const bytes = Buffer.from(expected || "", "hex");
+  return bytes.length === actual.length && timingSafeEqual(bytes, actual);
+}
+function planMonth(value) {
+  if (typeof value !== "string" || !/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(value)) fail("INVALID_MONTH", "请选择有效的月份");
+  return value;
+}
+function planWeek(value, month) {
+  const date = calendarDate(value);
+  if (date.getUTCDay() !== 1) fail("INVALID_WEEK", "周计划日期须为该周周一");
+  const end = new Date(date.getTime() + 6 * DAY).toISOString().slice(0, 7);
+  if (value.slice(0, 7) !== month && end !== month) fail("INVALID_WEEK", "该周不属于所选月计划");
+  return value;
 }
 function text(value, max, label, optional = false, multiline = false) {
   if (optional && value == null) return "";
@@ -115,7 +151,7 @@ export function registerKanbanRoutes(app, deps = {}) {
   const trusted = deps.isTrustedBrowserRequest ?? (async (c) => (await import("./security.js")).isTrustedBrowserRequest(c));
   const fingerprint = deps.fingerprintIp ?? (async (ip) => (await import("./security.js")).fingerprintIp(ip));
   const now = deps.now ?? (() => new Date());
-  let historyIndex;
+  let historyIndex, planHistoryIndex;
   async function journal() {
     const records = await collection("kanbanTaskEvents");
     historyIndex ??= records.createIndex({ boardId: 1, at: -1, revision: -1 }, { name: "kanban_day_events" })
@@ -146,8 +182,8 @@ export function registerKanbanRoutes(app, deps = {}) {
   }
   async function read(scope, session) {
     const boards = await collection("kanbanBoards");
-    const board = await boards.findOne({ _id: scope.id, "members.tokenHash": scope.tokenHash }, { session });
-    const self = board?.members.find((m) => m.tokenHash === scope.tokenHash);
+    const board = await boards.findOne({ _id: scope.id, ...membership(scope.tokenHash) }, { session });
+    const self = board?.members.find((m) => hasToken(m, scope.tokenHash));
     if (!self) notFound();
     return { board, self, boards };
   }
@@ -168,6 +204,48 @@ export function registerKanbanRoutes(app, deps = {}) {
     const { board, self } = await read(identity(c));
     return c.json({ board: boardView(board, self) });
   });
+  route("post", "/:id/login", async (c) => {
+    const id = c.req.param("id");
+    if (!ID.test(id || "")) notFound();
+    const { username, password } = loginFields(await readJson(c));
+    const ip = (c.req.header("x-forwarded-for") || "local").split(",")[0].trim().slice(0, 80);
+    const key = userKey(username);
+    await limit("login-ip:" + await fingerprint(ip), 18);
+    await limit("login-user:" + id + ":" + key, 10);
+    await limit("login-global", 180);
+    const board = await (await collection("kanbanBoards")).findOne({ _id: id });
+    const account = board?.members.find(m => m.login?.key === key)?.login;
+    const candidate = await derive(password, account?.salt || dummySalt);
+    if (!verifyKey(account?.verifier || "00".repeat(32), candidate.verifier) || !account) {
+      fail("INVALID_CREDENTIALS", "团队地址、用户名或密码不正确", 401);
+    }
+    return c.json({ boardId: id, token: candidate.token });
+  });
+  route("put", "/:id/login-credentials", async (c) => {
+    const scope = identity(c);
+    const { username, password, currentPassword } = loginFields(await readJson(c), true);
+    const { self } = await read(scope);
+    await limit("credentials:" + scope.id + ":" + self.id, 6);
+    await limit("credentials-global", 180);
+    if (self.login && (typeof currentPassword !== "string" ||
+        !verifyKey(self.login.verifier, (await derive(currentPassword, self.login.salt)).verifier))) {
+      fail("INVALID_CURRENT_PASSWORD", "当前密码不正确", 401);
+    }
+    const key = userKey(username), salt = randomBytes(16).toString("hex");
+    const { verifier, token } = await derive(password, salt);
+    await transact(async (session) => {
+      const { board, self: latest, boards } = await read(scope, session);
+      if (self.login?.salt !== latest.login?.salt) conflict();
+      if (board.members.some(m => m.id !== latest.id && m.login?.key === key)) {
+        fail("USERNAME_TAKEN", "该用户名已被本团队的其他成员使用", 409);
+      }
+      const account = { username, key, salt, verifier: verifier.toString("hex"), tokenHash: digest(token) };
+      const result = await boards.updateOne({ _id: board._id, revision: board.revision, ...membership(scope.tokenHash) },
+        { $set: { members: board.members.map(m => m.id === latest.id ? { ...m, login: account } : m), revision: board.revision + 1 } }, { session });
+      if (result.matchedCount !== 1) conflict();
+    });
+    return c.json({ username, token });
+  });
   async function mutation(c, { owner = false, event = false, status = 200 } = {}, change) {
     const scope = identity(c), input = await readJson(c);
     if (!Number.isSafeInteger(input?.revision) || input.revision < 1) fail("INVALID_REVISION", "必须带上当前看板版本");
@@ -185,7 +263,7 @@ export function registerKanbanRoutes(app, deps = {}) {
       const at = new Date(Math.max(now().getTime(), board.updatedAt.getTime()));
       const { set, response, task, eventTasks } = change(input, board, at);
       if (!set) return { ...response, revision: board.revision };
-      const updated = await boards.updateOne({ _id: board._id, revision: board.revision, "members.tokenHash": scope.tokenHash },
+      const updated = await boards.updateOne({ _id: board._id, revision: board.revision, ...membership(scope.tokenHash) },
         { $set: { ...set, updatedAt: at, revision } }, { session });
       if (updated.matchedCount !== 1) conflict();
       if (task) {
@@ -244,6 +322,85 @@ export function registerKanbanRoutes(app, deps = {}) {
     });
     return c.json(result, 201);
   });
+  route("patch", "/:id/members/:memberId/role", (c) => mutation(c, { owner: true }, (body, board) => {
+    fields(body, ["revision", "role"]);
+    if (!["member", "admin"].includes(body.role)) fail("INVALID_ROLE", "请选择普通成员或管理员");
+    const member = board.members.find(m => m.id === c.req.param("memberId"));
+    if (!member || member.role === "owner") fail("MEMBER_ROLE_UNAVAILABLE", "不能修改创建者的角色或不存在的成员", 404);
+    if (member.role === body.role) return { response: { role: member.role } };
+    return { set: { members: board.members.map(m => m.id === member.id ? { ...m, role: body.role } : m) },
+      response: { role: body.role } };
+  }));
+  const planView = ({ month, week, body, revision, updatedAt, updatedBy, memberId, monthRevision }) =>
+    ({ month, week, body, revision, updatedAt, updatedBy, memberId, monthRevision });
+  const planKey = (id, month, week) => id + ":" + month + (week ? ":" + week : "");
+  route("get", "/:id/plans", async (c) => {
+    const { board, self } = await read(identity(c));
+    const month = planMonth(c.req.query("month")), week = planWeek(c.req.query("week"), month);
+    const plans = await collection("kanbanPlans");
+    const [monthly, weekly] = await Promise.all([plans.findOne({ _id: planKey(board._id, month) }),
+      plans.findOne({ _id: planKey(board._id, month, week) })]);
+    return c.json({ month, week, canEditMonth: canPlanMonth(self.role), monthly: monthly ? planView(monthly) : null,
+      weekly: (weekly?.entries || []).map(planView) });
+  });
+  route("put", "/:id/plans/:kind", async (c) => {
+    const scope = identity(c), kind = c.req.param("kind");
+    if (kind !== "monthly" && kind !== "weekly") fail("INVALID_PLAN", "未知的计划类型", 404);
+    const data = await readJson(c);
+    fields(data, ["month", "week", "body", "revision", "monthRevision"]);
+    const monthly = kind === "monthly", month = planMonth(data.month), week = monthly ? null : planWeek(data.week, month);
+    const body = text(data.body, 3000, "计划内容", false, true);
+    if (!Number.isSafeInteger(data.revision) || data.revision < 0) fail("INVALID_REVISION", "计划版本不正确");
+    const allowed = self => { if (monthly && !canPlanMonth(self.role)) fail("PLAN_ADMIN_REQUIRED", "只有创建者或管理员可制定月计划", 403); };
+    const initial = await read(scope);
+    allowed(initial.self);
+    await limit("plans:" + scope.id + ":" + initial.self.id, 60);
+    const result = await transact(async (session) => {
+      const { board, self, boards } = await read(scope, session);
+      allowed(self);
+      // Fence role changes in the same transaction; a concurrent demotion cannot authorize a late write.
+      const guard = await boards.updateOne({ _id: board._id, revision: board.revision, ...membership(scope.tokenHash) },
+        { $set: { revision: board.revision + 1 } }, { session });
+      if (guard.matchedCount !== 1) conflict();
+      const plans = await collection("kanbanPlans");
+      const _id = planKey(scope.id, month, week);
+      const stored = await plans.findOne({ _id }, { session });
+      const monthPlan = monthly ? null : await plans.findOne({ _id: planKey(scope.id, month) }, { session });
+      if (!monthly && !monthPlan) fail("MONTH_PLAN_REQUIRED", "请等待管理员发布对应的月度计划", 409);
+      if (!monthly && data.monthRevision !== monthPlan.revision) {
+        fail("PLAN_REVISION_CONFLICT", "月度计划已更新，请重新查看后提交", 409);
+      }
+      const previous = monthly ? stored : stored?.entries.find(entry => entry.memberId === self.id);
+      if ((previous?.revision ?? 0) !== data.revision) fail("PLAN_REVISION_CONFLICT", "计划已有更新，请重新查看后提交", 409);
+      const record = { month, week, body, revision: data.revision + 1, updatedAt: now().toISOString(),
+        updatedBy: self.id, ...(monthly ? {} : { memberId: self.id, monthRevision: monthPlan.revision }) };
+      const saved = monthly ? record : { month, week, entries: [
+        ...(stored?.entries || []).filter(entry => entry.memberId !== self.id), record,
+      ] };
+      if (stored) await plans.updateOne({ _id }, { $set: saved }, { session });
+      else await plans.insertOne({ _id, ...saved }, { session });
+      const actorKey = monthly ? "team" : self.id;
+      await (await collection("kanbanPlanEvents")).insertOne({
+        _id: _id + ":" + actorKey + ":" + record.revision, boardId: scope.id, planId: _id, ...record,
+      }, { session });
+      return planView(record);
+    });
+    return c.json({ plan: result });
+  });
+  route("get", "/:id/plans/history", async (c) => {
+    const scope = identity(c);
+    await read(scope);
+    const month = planMonth(c.req.query("month"));
+    const week = c.req.query("week") ? planWeek(c.req.query("week"), month) : null;
+    const planId = planKey(scope.id, month, week);
+    await limit("plan-history:" + scope.id, 90);
+    const events = await collection("kanbanPlanEvents");
+    planHistoryIndex ??= events.createIndex({ boardId: 1, planId: 1, updatedAt: -1 }, { name: "kanban_plan_history" })
+      .catch(error => { planHistoryIndex = undefined; throw error; });
+    await planHistoryIndex;
+    const rows = await events.find({ boardId: scope.id, planId }).sort({ updatedAt: -1, _id: -1 }).limit(50).toArray();
+    return c.json({ records: rows.map(planView) });
+  });
   route("patch", "/:id/theme", (c) => mutation(c, { owner: true }, (body, board) => {
     fields(body, ["theme", "revision"]); fields(body.theme, ["accent", "ink", "fontSize"]);
     const { accent, ink, fontSize } = { ...board.theme, ...body.theme };
@@ -266,7 +423,7 @@ export function registerKanbanRoutes(app, deps = {}) {
     const { boards, self } = await read(scope);
     if (!ID.test(self.id)) notFound();
     await limit("appearance:" + scope.id + ":" + self.id, 90);
-    const updated = await boards.updateOne({ _id: scope.id, "members.tokenHash": scope.tokenHash },
+    const updated = await boards.updateOne({ _id: scope.id, ...membership(scope.tokenHash) },
       { $set: { ["appearances." + self.id]: appearance } });
     if (updated.matchedCount !== 1) notFound();
     return c.json({ appearance });

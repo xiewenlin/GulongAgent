@@ -173,6 +173,27 @@
 .kb-invite img { background: white; border: 1px solid var(--kb-line); border-radius: 10px; }
 .kb-page .kb-join-option { border-top: 1px solid var(--kb-line); margin-top: 1em; padding-top: 1em; }
 .kb-share-actions { display: flex; flex-wrap: wrap; gap: .55em; }
+.kb-page .kb-planning { display: grid; gap: .7em; margin: 0 0 1.1em; }
+.kb-planning-period, .kb-plan-head { display: flex; align-items: center; flex-wrap: wrap; gap: .55em .9em; }
+.kb-planning-period h2 { margin-right: auto; font-size: 1.18em; }
+.kb-planning-period label { display: flex; align-items: center; gap: .35em; }
+.kb-planning-period :is(input, select) {
+  min-width: 0; max-width: 100%; min-height: 35px; border: 1px solid var(--kb-line);
+  border-radius: 7px; padding: .25em .45em; background: var(--kb-card);
+}
+.kb-plan-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .65em; }
+.kb-plan, .kb-plan-edit { display: grid; align-content: start; gap: .55em; padding: .8em;
+  background: var(--kb-card); border: 1px solid var(--kb-line); border-radius: 12px; }
+.kb-plan-head h3 { margin-right: auto; font-size: 1.07em; }
+.kb-plan .kb-secondary { min-height: 34px; padding: .3em .65em; }
+.kb-plan-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.kb-week-list { display: grid; gap: .45em; }
+.kb-week-list li { padding-block: .4em; border-top: 1px solid var(--kb-line); }
+.kb-week-list small { display: block; color: var(--kb-muted); }
+@media (max-width: 700px) {
+  .kb-plan-grid { grid-template-columns: minmax(0, 1fr); }
+  .kb-planning-period h2 { width: 100%; }
+}
 .kb-theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: .5em; }
 .kb-page .kb-theme-option { display: grid; gap: .28em; padding: .5em; background: var(--kb-card); border: 1px solid var(--kb-line); border-radius: 9px; text-align: left; }
 .kb-page .kb-theme-option[aria-pressed="true"], .kb-page .kb-theme-option:hover:not(:disabled) { border-color: var(--kb-accent); box-shadow: inset 0 0 0 1px var(--kb-accent); }

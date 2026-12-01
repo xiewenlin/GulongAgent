@@ -5,6 +5,7 @@ import {
 } from "@phosphor-icons/react";
 import QRCode from "qrcode";
 import { KANBAN_PRESETS } from "../../shared/kanban-appearances.mjs";
+import KanbanPlans from "./KanbanPlans.jsx";
 import "./kanban.css";
 
 const LANES = [
@@ -17,6 +18,9 @@ const PREFIX = "gulong:kanban:v1:";
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const TOKEN = /^kb_[A-Za-z0-9_-]{43}$/;
 const JOIN_TOKEN = /^ki_[A-Za-z0-9_-]{43}$/;
+const BOARD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const roleName = role => role === "owner" ? "创建者" : role === "admin" ? "管理员" : "成员";
+const sessionKey = (id, role) => id + ":" + (role === "owner" ? "owner" : "member");
 const enc = encodeURIComponent;
 const base = id => "/api/kanban/boards/" + enc(id);
 const memberName = (board, task) => task.assigneeName || board?.members.find(m => m.id === task.assigneeId)?.name || "未指派";
@@ -202,10 +206,16 @@ function ShareCode({ share }) {
     <p role="status">{copy}</p>
   </section>;
 }
-function TeamPanel({ board, invite, add, issue, myAccess, busy }) {
+function TeamPanel({ board, invite, add, issue, myAccess, credentials, roleChange, signOut, busy }) {
   const [name, setName] = useState("");
   return <>
-    <ul className="kb-roster">{board.members.map(m => <li key={m.id}><User /><span>{m.name}</span>{m.id === board.self.id && <small>我 · {board.self.role === "owner" ? "创建者" : "成员"}</small>}</li>)}</ul>
+    <ul className="kb-roster">{board.members.map(m => <li key={m.id}><User /><span>{m.name}</span>
+      {m.id === board.self.id ? <small>我 · {roleName(board.self.role)}</small> :
+        (m.role === "admin" || m.id === board.ownerId) && <small>{roleName(m.id === board.ownerId ? "owner" : m.role)}</small>}
+      {board.self.role === "owner" && m.id !== board.self.id && <button type="button" className="kb-link" disabled={busy}
+        aria-label={(m.role === "admin" ? "取消管理员：" : "设为管理员：") + m.name}
+        onClick={() => roleChange(m.id, m.role === "admin" ? "member" : "admin")}>{m.role === "admin" ? "取消管理员" : "设为管理员"}</button>}
+    </li>)}</ul>
     {board.self.role === "owner" ? <form className="kb-form" onSubmit={async e => { e.preventDefault(); if (name.trim() && await add(name.trim())) setName(""); }}>
       <label>成员姓名<input required value={name} maxLength={40} placeholder="输入成员姓名" onChange={e => setName(e.target.value)} /></label>
       <button className="kb-secondary" disabled={busy || !name.trim()}><Plus /> 添加成员</button>
@@ -215,9 +225,50 @@ function TeamPanel({ board, invite, add, issue, myAccess, busy }) {
       <p className="kb-hint">无需预填姓名。邀请有效期 7 天；生成新邀请后，旧邀请失效，已加入的成员不受影响。</p>
       <button type="button" className="kb-secondary" disabled={busy} onClick={issue}>生成团队邀请</button>
     </section>}
-    {board.self.role === "member" && <button type="button" className="kb-secondary" onClick={myAccess}>我的访问链接</button>}
+    <div className="kb-share-actions">
+      {board.self.role !== "owner" && <button type="button" className="kb-secondary" onClick={myAccess}>我的访问链接</button>}
+      <button type="button" className="kb-secondary" onClick={credentials}>登录账号设置</button>
+      {board.self.username && <button type="button" className="kb-secondary" onClick={signOut}>退出团队登录</button>}
+    </div>
     {invite && <ShareCode key={invite.link} share={invite} />}
   </>;
+}
+function parseBoardAddress(value) {
+  const clean = value.trim();
+  if (BOARD_ID.test(clean)) return clean;
+  try {
+    const path = new URL(clean, window.location.origin).pathname;
+    const id = /^\/kanban\/([^/]+)\/?$/.exec(path)?.[1];
+    return BOARD_ID.test(id || "") ? id : "";
+  } catch { return ""; }
+}
+function LoginPanel({ boardId, submit, busy }) {
+  const [address, setAddress] = useState(boardId || "");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const id = parseBoardAddress(address);
+  return <form className="kb-form" onSubmit={e => { e.preventDefault(); if (id && username && password) submit(id, { username, password }); }}>
+    <p className="kb-hint">仅使用本团队的敏捷看板账号，与古龙官网账号无关。</p>
+    <label>团队地址或 ID<input required value={address} onChange={e => setAddress(e.target.value)} placeholder="粘贴团队看板地址或输入团队 ID" /></label>
+    <label>登录用户名<input required autoComplete="username" value={username} onChange={e => setUsername(e.target.value)} /></label>
+    <label>登录密码<input required type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} /></label>
+    {address && !id && <p className="kb-hint">请输入有效的团队看板地址或 ID。</p>}
+    <div className="kb-actions"><button className="kb-primary" disabled={busy || !id || !username || !password}>{busy ? "正在登录…" : "登录团队"}</button></div>
+  </form>;
+}
+function CredentialsPanel({ board, submit, busy }) {
+  const [username, setUsername] = useState(board.self.username || "");
+  const [password, setPassword] = useState("");
+  const [currentPassword, setCurrent] = useState("");
+  return <form className="kb-form" onSubmit={e => { e.preventDefault(); if (username && password) submit({ username, password,
+    ...(board.self.username ? { currentPassword } : {}) }); }}>
+    <p className="kb-hint">用户名在本团队内唯一。请记住密码，并保存下面不含凭据的团队地址。</p>
+    <label>团队登录地址<input readOnly value={window.location.origin + "/kanban/" + board.id} onFocus={e => e.target.select()} /></label>
+    <label>登录用户名<input required autoComplete="username" value={username} onChange={e => setUsername(e.target.value)} /></label>
+    {board.self.username && <label>当前密码<input required type="password" autoComplete="current-password" value={currentPassword} onChange={e => setCurrent(e.target.value)} /></label>}
+    <label>{board.self.username ? "新密码" : "设置密码"}<input required type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} /></label>
+    <div className="kb-actions"><button className="kb-primary" disabled={busy || !username || !password || (!!board.self.username && !currentPassword)}>保存登录账号</button></div>
+  </form>;
 }
 function JoinTeam({ submit, busy }) {
   const [name, setName] = useState("");
@@ -306,6 +357,8 @@ export default function KanbanPage() {
     if (signal?.aborted || sessionRef.current !== s) return null;
     commitBoard(data.board); setConnection(""); return data.board;
   }, [commitBoard]);
+  const planCall = useCallback((suffix, options) => request(base(session.id) + suffix, session.token, options), [session.id, session.token]);
+  const planRefresh = useCallback(() => refresh(session).catch(() => {}), [refresh, session]);
   useEffect(() => {
     if (session.join && window.location.hash && keep(session.id + ":join", session.join, true)) cleanLocation(session.id);
   }, [session.id, session.join]);
@@ -320,7 +373,7 @@ export default function KanbanPage() {
       try {
         const latest = await refresh(session, ctrl.signal);
         if (!latest) return;
-        const saved = keep(session.id + ":" + latest.self.role, session.token);
+        const saved = keep(sessionKey(session.id, latest.self.role), session.token);
         keep("last", session.id);
         if (saved) { removePending(session.id); removeJoin(session.id); if (window.location.hash || window.location.pathname === "/kanban") cleanLocation(session.id); }
         else setWarning("浏览器未允许保存身份。请保留此页面与个人邀请链接。");
@@ -364,6 +417,28 @@ export default function KanbanPage() {
     success?.(result);
     try { await refresh(session); } catch { setConnection("操作已保存，但刷新失败。请重试同步。"); }
   });
+  const login = (id, fields) => perform(async () => {
+    const res = await request(base(id) + "/login", "", { method: "POST", data: fields });
+    if (res.boardId !== id || !TOKEN.test(res.token)) throw new Error("Invalid login response");
+    cleanLocation(id);
+    setBoard(null); select(""); setChecked({}); setConnection(""); setWarning("");
+    setSession({ id, token: res.token, pending: "" }); close();
+  });
+  const saveCredentials = fields => perform(async () => {
+    const res = await request(base(session.id) + "/login-credentials", session.token, { method: "PUT", data: fields });
+    if (!TOKEN.test(res.token)) throw new Error("Invalid credentials response");
+    keep(sessionKey(session.id, board.self.role), res.token);
+    setSession({ id:session.id, token:res.token, pending:"" });
+    open({ type:"team" }); setNotice("团队登录账号已保存。");
+  });
+  const signOut = () => {
+    for (const role of ["owner","member"]) {
+      try { window.localStorage.removeItem(PREFIX + sessionKey(session.id, role)); } catch {}
+    }
+    removePending(session.id); removeJoin(session.id); cleanLocation(session.id);
+    setBoard(null); select(""); setChecked({}); setConnection(""); setWarning("");
+    setSession({ id:session.id, token:"", pending:"" }); open({ type:"login" });
+  };
   const makeTeam = fields => perform(async () => {
     // Do not create an unrecoverable anonymous owner if persistence is unavailable.
     if (!keep("storage-check", "ok")) { setNotice("请先允许本站点保存浏览器数据，再创建团队。"); return; }
@@ -434,6 +509,7 @@ export default function KanbanPage() {
         <button type="button" onClick={() => access(() => open({ type: "theme", revision: board.revision }))}><Palette /><span>外观</span><CaretDown className="kb-caret" /></button>
         <button type="button" onClick={() => access(() => open({ type: "team" }))}><Users /><span>团队管理</span></button>
         <button type="button" onClick={() => access(() => open({ type: "history" }))}><Clock /><span>历史记录</span></button>
+        {!board && <button type="button" onClick={() => open({ type:"login" })}><User /><span>团队登录</span></button>}
       </nav>
     </header>
     <div className="kb-body"><aside className="kb-sidebar" aria-label="成员筛选"><div className="kb-side-inner">
@@ -449,6 +525,7 @@ export default function KanbanPage() {
     {connection && <div className="kb-banner" role="status">{connection} <button type="button" className="kb-link" onClick={() => retry(v => v + 1)}><ArrowClockwise /> 重试</button></div>}
     {warning && <div className="kb-banner" role="status">{warning}</div>}{!modal && alert}
     {!board && !loading && !connection && <div className="kb-banner">{session.id ? "此设备尚未加入这个团队。请使用创建者发给你的专属邀请链接。" : "创建团队，或打开团队发来的专属邀请，即可开始协作。"}</div>}
+    {board && <KanbanPlans key={board.id + ":" + board.self.id} board={board} today={today()} call={planCall} refresh={planRefresh} />}
     <section className="kb-lanes" aria-label="任务看板">{LANES.map(({ id, name, icon: Icon, next, action, batch }) => {
       const list = tasks.filter(t => t.status === id);
       const ids = list.filter(t => checked[t.id] === id).map(t => t.id);
@@ -481,16 +558,19 @@ export default function KanbanPage() {
       onClose={() => { removeJoin(session.id); cleanLocation(session.id); setSession({ ...session, join: "" }); setNotice(""); }}>
       {alert}<JoinTeam busy={busy} submit={joinTeam} />
     </Modal>}
-    {modal && <Modal key={modal.type} busy={busy} title={{create:"创建团队",team:"团队管理",theme:"看板外观",history:"历史记录",historical:"历史任务详情",detail:"任务详情",memberAccess:"已加入 · 团队看板",editor:modal.task ? "编辑任务" : "新建任务"}[modal.type]}
+    {modal && <Modal key={modal.type} busy={busy} title={{create:"创建团队",login:"团队登录",credentials:"登录账号设置",team:"团队管理",theme:"看板外观",history:"历史记录",historical:"历史任务详情",detail:"任务详情",memberAccess:"已加入 · 团队看板",editor:modal.task ? "编辑任务" : "新建任务"}[modal.type]}
       onClose={() => modal.type === "historical" ? open({ type: "history" }) : close()}>
       {alert}{connection && <p role="status" className="kb-hint">{connection}</p>}
       {modal.type === "create" && <CreateTeam busy={busy} submit={makeTeam} />}
+      {modal.type === "login" && <LoginPanel boardId={session.id} submit={login} busy={busy} />}
       {modal.type === "memberAccess" && <ShareCode share={modal.share} />}
       {board && <>
         {modal.type === "detail" && (liveDetail ? <TaskDetails board={board} task={liveDetail} onEdit={() => open({ type:"editor", task: liveDetail, revision: board.revision })} /> : <p>任务已不存在。</p>)}
         {modal.type === "editor" && <TaskEditor board={board} task={modal.task} status={modal.status} assignee={modal.task ? "" : selected} revision={modal.revision} conflict={conflict} busy={busy}
           onSave={(fields, revision) => Object.keys(fields).length ? write(modal.task ? "/tasks/" + enc(modal.task.id) : "/tasks", modal.task ? "PATCH" : "POST", fields, revision, close) : close()} />}
         {modal.type === "team" && <TeamPanel board={board} busy={busy} invite={invite}
+          credentials={() => open({ type:"credentials" })} signOut={signOut}
+          roleChange={(memberId, role) => write("/members/" + enc(memberId) + "/role", "PATCH", { role }, board.revision)}
           myAccess={() => setInvite(memberShare(board.id, session.token))}
           issue={() => write("/join-invite", "POST", {}, board.revision, res => {
             setInvite({ title:"团队邀请已生成", note:"持有此邀请的人可填写自己的姓名加入团队，请只发给预期成员。",
@@ -500,6 +580,7 @@ export default function KanbanPage() {
             setInvite({ title:res.member.name + "的专属邀请", note:"成员已添加。此链接代表该成员的身份，请只发给本人。",
               label:"邀请链接", qrLabel:"成员专属邀请二维码", link:shareUrl(board.id, "invite", res.token) });
           })} />}
+        {modal.type === "credentials" && <CredentialsPanel board={board} submit={saveCredentials} busy={busy} />}
         {modal.type === "theme" && <ThemePanel theme={theme} busy={busy} preview={preview} save={saveAppearance} status={appearanceStatus} />}
         {modal.type === "history" && <HistoryPanel session={session} board={board} filter={historyFilter} update={setHistoryFilter} openTask={task => open({ type:"historical", task })} />}
         {modal.type === "historical" && <><TaskDetails board={board} task={modal.task} readonly /><div className="kb-actions"><button type="button" className="kb-secondary" onClick={() => open({ type:"history" })}>返回历史记录</button></div></>}
