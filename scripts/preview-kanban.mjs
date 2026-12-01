@@ -62,10 +62,10 @@ async function start() {
   const app = new Hono();
   const { deps } = createKanbanMemory(); // Real clock. All adapters injected; no production fallback loads.
   app.use("*", async (c, next) => {
+    await next();
     c.header("Referrer-Policy", "no-referrer"); c.header("Cache-Control", "no-store");
     c.header("X-Content-Type-Options", "nosniff"); c.header("X-DNS-Prefetch-Control", "off");
     c.header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
-    await next();
   });
   registerKanbanRoutes(app, deps);
   app.all("*", async (c) => {
