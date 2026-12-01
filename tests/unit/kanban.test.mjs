@@ -166,3 +166,32 @@ test("seven personal presets and custom appearance persist only for the authenti
   assert.equal((await view(a.token)).theme.fontSize, 16);
   assert.equal((await view(a.token)).revision, 2);
 });
+
+test("lane batches are all-or-nothing and preserve per-task history at each transition", async () => {
+  const h = harness(), a = await h.create(), b = await h.create();
+  const first = (await h.req("POST", a.path + "/tasks", a.token, { revision: 1, title: "第一条" })).data.task;
+  const second = (await h.req("POST", a.path + "/tasks", a.token, { revision: 2, title: "第二条" })).data.task;
+  const foreign = (await h.req("POST", b.path + "/tasks", b.token, { revision: 1, title: "其他团队" })).data.task;
+  const path = a.path + "/tasks/batch-status";
+  const taskIds = [first.id, second.id];
+  const body = { taskIds, fromStatus: "todo", revision: 3 };
+  assert.equal((await h.req("PATCH", path, b.token, body)).status, 404);
+  assert.equal((await h.req("PATCH", path, a.token, { ...body, taskIds: [first.id, first.id] })).status, 400);
+  assert.equal((await h.req("PATCH", path, a.token, { ...body, taskIds: [first.id, foreign.id] })).status, 409);
+  assert.equal((await h.req("PATCH", path, a.token, { ...body, fromStatus: "doing" })).status, 409);
+  assert.deepEqual((await h.req("PATCH", path, a.token, body)).data, { status: "doing", count: 2, revision: 4 });
+  assert.equal((await h.req("PATCH", path, a.token, body)).status, 409);
+  h.setClock("2026-11-30T16:00:00.000Z");
+  const completed = await h.req("PATCH", path, a.token, { taskIds, fromStatus: "doing", revision: 4 });
+  assert.deepEqual(completed.data, { status: "done", count: 2, revision: 5 });
+  const history = async date => (await h.req("GET", a.path + "/history?date=" + date, a.token)).data.tasks.map(t => t.status);
+  assert.deepEqual(await history("2026-11-30"), ["doing", "doing"]);
+  assert.deepEqual(await history("2026-12-01"), ["done", "done"]);
+  h.failJournal();
+  const res = await h.req("PATCH", path, a.token, { taskIds, fromStatus: "done", revision: 5 });
+  assert.equal(res.status, 503);
+  const { board } = (await h.req("GET", a.path, a.token)).data;
+  assert.equal(board.revision, 5);
+  assert.deepEqual(board.tasks.map(t => t.status), ["done", "done"]);
+  assert.equal(h.collections.kanbanTaskEvents.size, 7); // 2 creations + 4 moves + another board's creation
+});

@@ -51,6 +51,13 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
           }
           assert.ok(!read(doc._id, opts)); write(doc, opts);
         },
+        async insertMany(docs, opts) {
+          assert.ok(name === "kanbanTaskEvents" && opts?.session?.pending);
+          for (const [index, doc] of docs.entries()) {
+            if (failEvent && index === docs.length - 1) throw Error("injected batch journal failure");
+            assert.ok(!read(doc._id, opts)); write(doc, opts);
+          }
+        },
         async updateOne(query, update, opts) {
           const doc = read(query._id, opts);
           if (!doc || !matches(doc, query)) return { matchedCount: 0 };

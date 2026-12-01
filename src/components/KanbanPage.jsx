@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
-  ArrowClockwise, CalendarBlank, CaretDown, Check, CheckCircle, CircleNotch, Clock,
+  ArrowClockwise, CalendarBlank, CaretDown, CheckCircle, CircleNotch, Clock,
   Copy, DotsSixVertical, Feather, Tray, Palette, Plus, SquaresFour, User, Users, X,
 } from "@phosphor-icons/react";
 import QRCode from "qrcode";
@@ -8,9 +8,9 @@ import { KANBAN_PRESETS } from "../../shared/kanban-appearances.mjs";
 import "./kanban.css";
 
 const LANES = [
-  { id: "todo", name: "待处理", icon: Tray },
-  { id: "doing", name: "进行中", icon: CircleNotch },
-  { id: "done", name: "已完成", icon: CheckCircle },
+  { id: "todo", name: "待处理", icon: Tray, next: "doing", action: "进行中", batch: "批量转进行中" },
+  { id: "doing", name: "进行中", icon: CircleNotch, next: "done", action: "已完成", batch: "批量完成" },
+  { id: "done", name: "已完成", icon: CheckCircle, next: "todo", batch: "批量移回待处理" },
 ];
 const DEFAULT_THEME = KANBAN_PRESETS[0];
 const PREFIX = "gulong:kanban:v1:";
@@ -60,6 +60,12 @@ function startSession() {
 }
 function cleanLocation(id) {
   window.history.replaceState(window.history.state, "", "/kanban/" + enc(id));
+}
+function LaneSelect({ label, total, selected, busy, onChange }) {
+  const ref = useRef(null);
+  useEffect(() => { ref.current.indeterminate = selected > 0 && selected < total; }, [selected, total]);
+  return <input ref={ref} className="kb-task-check" type="checkbox" aria-label={label} title={label} checked={total > 0 && selected === total}
+    disabled={busy || total === 0} onChange={e => onChange(e.target.checked)} />;
 }
 const shareUrl = (id, kind, token) => window.location.origin + "/kanban/" + enc(id) + "#" + kind + "=" + enc(token);
 function describe(error) {
@@ -256,6 +262,7 @@ export default function KanbanPage() {
   const [session, setSession] = useState(startSession);
   const [board, setBoard] = useState(null);
   const [selected, select] = useState("");
+  const [checked, setChecked] = useState({});
   const [modal, setModal] = useState(null);
   const [invite, setInvite] = useState(null);
   const [notice, setNotice] = useState("");
@@ -357,8 +364,29 @@ export default function KanbanPage() {
   });
   const move = (task, status, revision = board?.revision) => {
     if (!task || !board || status === task.status) return;
-    void write("/tasks/" + enc(task.id), "PATCH", { status }, revision);
+    void write("/tasks/" + enc(task.id), "PATCH", { status }, revision, () => uncheck([task.id]));
   };
+  const uncheck = ids => setChecked(prior => {
+    const next = { ...prior };
+    for (const id of ids) delete next[id];
+    return next;
+  });
+  const chooseMember = id => { select(id); setChecked({}); };
+  const toggleTasks = (list, on) => setChecked(prior => {
+    const next = { ...prior };
+    for (const task of list) {
+      if (on) next[task.id] = task.status;
+      else delete next[task.id];
+    }
+    return next;
+  });
+  useEffect(() => {
+    const present = new Map((board?.tasks || []).map(task => [task.id, task.status]));
+    setChecked(prior => {
+      const valid = Object.entries(prior).filter(([id, status]) => present.get(id) === status);
+      return valid.length === Object.keys(prior).length ? prior : Object.fromEntries(valid);
+    });
+  }, [board?.tasks]);
   const forMember = selected && board?.members.find(m => m.id === selected);
   const tasks = (board?.tasks || []).filter(t => !forMember || t.assigneeId === selected);
   const liveDetail = modal?.type === "detail" && board?.tasks.find(t => t.id === modal.id);
@@ -389,8 +417,8 @@ export default function KanbanPage() {
       </nav>
     </header>
     <div className="kb-body"><aside className="kb-sidebar" aria-label="成员筛选"><div className="kb-side-inner">
-      <button type="button" className={"kb-filter kb-all" + (!forMember ? " is-active" : "")} onClick={() => select("")} aria-pressed={!forMember}><SquaresFour />全员看板</button>
-      <h2>团队成员</h2><div className="kb-member-list">{(board?.members || []).map(m => <button type="button" key={m.id} onClick={() => select(m.id)} aria-pressed={m.id === selected}
+      <button type="button" className={"kb-filter kb-all" + (!forMember ? " is-active" : "")} onClick={() => chooseMember("")} aria-pressed={!forMember}><SquaresFour />全员看板</button>
+      <h2>团队成员</h2><div className="kb-member-list">{(board?.members || []).map(m => <button type="button" key={m.id} onClick={() => chooseMember(m.id)} aria-pressed={m.id === selected}
         className={"kb-filter" + (m.id === selected ? " is-active" : "")}><User /><span>{m.name}</span></button>)}</div>
       {!board && <p className="kb-side-empty">{loading ? "正在载入…" : "尚未加入团队"}</p>}
     </div></aside>
@@ -401,18 +429,27 @@ export default function KanbanPage() {
     {connection && <div className="kb-banner" role="status">{connection} <button type="button" className="kb-link" onClick={() => retry(v => v + 1)}><ArrowClockwise /> 重试</button></div>}
     {warning && <div className="kb-banner" role="status">{warning}</div>}{!modal && alert}
     {!board && !loading && !connection && <div className="kb-banner">{session.id ? "此设备尚未加入这个团队。请使用创建者发给你的专属邀请链接。" : "创建团队，或打开团队发来的专属邀请，即可开始协作。"}</div>}
-    <section className="kb-lanes" aria-label="任务看板">{LANES.map(({ id, name, icon: Icon }) => {
+    <section className="kb-lanes" aria-label="任务看板">{LANES.map(({ id, name, icon: Icon, next, action, batch }) => {
       const list = tasks.filter(t => t.status === id);
+      const ids = list.filter(t => checked[t.id] === id).map(t => t.id);
       return <section key={id} aria-label={name} className={"kb-lane kb-" + id + (drop === id ? " kb-drop" : "")}
         onDragOver={e => { if (drag.current && !busy) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDrop(id); } }}
         onDrop={e => { if (!drag.current) return; e.preventDefault(); const d = drag.current; drag.current = null; setDrop(""); move(board?.tasks.find(t => t.id === d.id), id, d.revision); }}>
-        <div className="kb-lane-head"><Icon /><h2>{name}</h2><span aria-label={list.length + " 个任务"}>{list.length}</span></div>
+        <div className="kb-lane-head">
+          <div className="kb-lane-label"><LaneSelect label={"全选" + name + "任务"} total={list.length} selected={ids.length} busy={busy}
+            onChange={on => toggleTasks(list, on)} /><Icon /><h2>{name}</h2><span className="kb-lane-count" aria-label={list.length + " 个任务"}>{list.length}</span></div>
+          {ids.length > 0 && <button type="button" className="kb-lane-action" disabled={busy} onClick={() =>
+            write("/tasks/batch-status", "PATCH", { taskIds: ids, fromStatus: id }, board.revision, () => uncheck(ids))}>
+            {batch}（{ids.length}）</button>}
+        </div>
         <div className="kb-stack">{list.map(task => <article key={task.id} className="kb-card" draggable={!busy}
           onDragStart={e => { drag.current = { id: task.id, revision: board.revision }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", task.id); }}
           onDragEnd={() => { drag.current = null; setDrop(""); }}>
-          <div className="kb-card-top"><button className={"kb-check" + (id === "done" ? " checked" : "")} disabled={busy} aria-label={(id === "done" ? "恢复为待处理：" : "标为已完成：") + task.title}
-            onClick={() => move(task, id === "done" ? "todo" : "done")}>{id === "done" && <Check weight="bold" />}</button>
-            <button type="button" className="kb-title" onClick={() => open({ type: "detail", id: task.id })}>{task.title}</button></div>
+          <div className="kb-card-top"><input className="kb-task-check" type="checkbox" disabled={busy} aria-label={"选中任务：" + task.title}
+            checked={checked[task.id] === id} onChange={e => toggleTasks([task], e.target.checked)} />
+            <button type="button" className="kb-title" onClick={() => open({ type: "detail", id: task.id })}>{task.title}</button>
+            {action && <button type="button" className="kb-card-action" disabled={busy} onClick={() => move(task, next)}>{action}</button>}
+          </div>
           <div className="kb-card-meta"><span><User />{memberName(board, task)}</span><span><CalendarBlank />{shortDate(task.dueDate)}</span></div>
           <DotsSixVertical className="kb-grip" aria-hidden="true" weight="bold" />
         </article>)}

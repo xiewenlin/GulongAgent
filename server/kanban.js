@@ -7,6 +7,7 @@ const DAY = 86_400_000;
 const MAX_BODY = 16_384;
 const THEME = { accent: "#ad4f2b", ink: "#382414", fontSize: 16 };
 const STATUSES = new Set(["todo", "doing", "done"]);
+const NEXT_LANE = new Map([["todo", "doing"], ["doing", "done"], ["done", "todo"]]);
 const generateToken = () => "kb_" + randomBytes(32).toString("base64url");
 const digest = (s) => createHash("sha256").update("kanban:v1:").update(s).digest("hex");
 const joinHash = (s) => createHash("sha256").update("kanban:join:v1:").update(s).digest("hex");
@@ -171,7 +172,7 @@ export function registerKanbanRoutes(app, deps = {}) {
       if (board.revision !== input.revision) conflict();
       const revision = board.revision + 1;
       const at = new Date(Math.max(now().getTime(), board.updatedAt.getTime()));
-      const { set, response, task } = change(input, board, at);
+      const { set, response, task, eventTasks } = change(input, board, at);
       if (!set) return { ...response, revision: board.revision };
       const updated = await boards.updateOne({ _id: board._id, revision: board.revision, "members.tokenHash": scope.tokenHash },
         { $set: { ...set, updatedAt: at, revision } }, { session });
@@ -179,6 +180,14 @@ export function registerKanbanRoutes(app, deps = {}) {
       if (task) {
         const assigneeName = board.members.find((m) => m.id === task.assigneeId)?.name || "";
         await events.insertOne({ _id: board._id + ":" + revision, boardId: board._id, taskId: task.id, revision, at, task: { ...task, assigneeName } }, { session });
+      }
+      if (eventTasks?.length) {
+        const names = new Map(board.members.map(m => [m.id, m.name]));
+        await events.insertMany(eventTasks.map(task => ({
+          _id: board._id + ":" + revision + ":" + task.id,
+          boardId: board._id, taskId: task.id, revision, at,
+          task: { ...task, assigneeName: names.get(task.assigneeId) || "" },
+        })), { session });
       }
       return { ...response, revision };
     });
@@ -255,6 +264,22 @@ export function registerKanbanRoutes(app, deps = {}) {
     if (board.tasks.length >= 250) fail("TASK_LIMIT", "看板任务已达 250 项上限", 409);
     const task = { id: randomUUID(), ...taskChanges(body, board, true), createdAt: at.toISOString(), updatedAt: at.toISOString() };
     return { set: { tasks: [...board.tasks, task] }, response: { task }, task };
+  }));
+  route("patch", "/:id/tasks/batch-status", (c) => mutation(c, { event: true }, (body, board, at) => {
+    fields(body, ["revision", "taskIds", "fromStatus"]);
+    const { taskIds, fromStatus } = body;
+    if (!NEXT_LANE.has(fromStatus)) fail("INVALID_STATUS", "请选择有效的来源泳道");
+    if (!Array.isArray(taskIds) || taskIds.length < 1 || taskIds.length > 250 ||
+        taskIds.some(id => typeof id !== "string" || !ID.test(id)) || new Set(taskIds).size !== taskIds.length) {
+      fail("INVALID_TASK_IDS", "请选择 1–250 条不同的任务");
+    }
+    const ids = new Set(taskIds);
+    const matches = board.tasks.filter(task => ids.has(task.id));
+    if (matches.length !== ids.size || matches.some(task => task.status !== fromStatus)) conflict();
+    const eventTasks = matches.map(task => ({ ...task, status: NEXT_LANE.get(fromStatus), updatedAt: at.toISOString() }));
+    const changed = new Map(eventTasks.map(task => [task.id, task]));
+    return { set: { tasks: board.tasks.map(task => changed.get(task.id) || task) },
+      response: { count: eventTasks.length, status: NEXT_LANE.get(fromStatus) }, eventTasks };
   }));
   route("patch", "/:id/tasks/:taskId", (c) => mutation(c, { event: true }, (body, board, at) => {
     const prior = board.tasks.find((t) => t.id === c.req.param("taskId"));
