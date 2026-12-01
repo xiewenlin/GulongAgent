@@ -25,7 +25,10 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
         const pending = { kanbanBoards: new Map(), kanbanTaskEvents: new Map() };
         const result = await fn({ pending });
         for (const [name, changes] of Object.entries(pending)) {
-          for (const [id, doc] of changes) collections[name].set(id, doc);
+          for (const [id, doc] of changes) {
+            const appearances = name === "kanbanBoards" && collections[name].get(id)?.appearances;
+            collections[name].set(id, appearances ? { ...doc, appearances } : doc);
+          }
         }
         return result;
       });
@@ -49,9 +52,16 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
           assert.ok(!read(doc._id, opts)); write(doc, opts);
         },
         async updateOne(query, update, opts) {
-          assert.ok(opts?.session?.pending);
           const doc = read(query._id, opts);
           if (!doc || !matches(doc, query)) return { matchedCount: 0 };
+          if (!opts?.session?.pending) {
+            const keys = Object.keys(update.$set);
+            assert.ok(keys.length === 1 && /^appearances\.[0-9a-f-]+$/.test(keys[0]));
+            const memberId = keys[0].split(".")[1];
+            assert.ok(doc.members.some(m => m.id === memberId && m.tokenHash === query["members.tokenHash"]));
+            write({ ...doc, appearances: { ...doc.appearances, [memberId]: update.$set[keys[0]] } }, opts);
+            return { matchedCount: 1 };
+          }
           write({ ...doc, ...update.$set }, opts); return { matchedCount: 1 };
         },
         aggregate(pipeline) {

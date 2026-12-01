@@ -4,6 +4,7 @@ import {
   Copy, DotsSixVertical, Feather, Tray, Palette, Plus, SquaresFour, User, Users, X,
 } from "@phosphor-icons/react";
 import QRCode from "qrcode";
+import { KANBAN_PRESETS } from "../../shared/kanban-appearances.mjs";
 import "./kanban.css";
 
 const LANES = [
@@ -11,7 +12,7 @@ const LANES = [
   { id: "doing", name: "进行中", icon: CircleNotch },
   { id: "done", name: "已完成", icon: CheckCircle },
 ];
-const DEFAULT_THEME = { accent: "#ad4f2b", ink: "#382414", fontSize: 16 };
+const DEFAULT_THEME = KANBAN_PRESETS[0];
 const PREFIX = "gulong:kanban:v1:";
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const TOKEN = /^kb_[A-Za-z0-9_-]{43}$/;
@@ -205,17 +206,25 @@ const memberShare = (id, token) => ({
   note: "点击链接或在另一台设备扫码，即可用你的成员身份打开看板。请私下保存，不要转发给他人。",
   link: shareUrl(id, "invite", token), open: true,
 });
-function ThemePanel({ theme, owner, busy, save }) {
-  const [draft, setDraft] = useState(() => ({ ...DEFAULT_THEME, ...theme }));
-  return <form className="kb-form" onSubmit={e => { e.preventDefault(); save(draft); }}>
-    <p className="kb-hint">调整全员共享的纸面配色与字号。{!owner && "仅团队创建者可修改。"}</p>
-    <fieldset disabled={!owner || busy}><div className="kb-fields">
-      <label>强调色<input type="color" value={draft.accent} onChange={e => setDraft({ ...draft, accent: e.target.value })} /></label>
-      <label>文字色<input type="color" value={draft.ink} onChange={e => setDraft({ ...draft, ink: e.target.value })} /></label>
-      <label>基准字号<select value={draft.fontSize} onChange={e => setDraft({ ...draft, fontSize: Number(e.target.value) })}>{Array.from({ length: 13 }, (_, i) => i + 12).map(n => <option key={n} value={n}>{n} px</option>)}</select></label>
+function ThemePanel({ theme, busy, preview, save, status }) {
+  const change = (key, value) => preview({ ...theme, [key]: value });
+  return <form className="kb-form" onSubmit={e => { e.preventDefault(); save(theme); }}>
+    <p className="kb-hint">只改变你自己的看板。点击主题立即应用并保存，自定义颜色和字号可先预览再保存。</p>
+    <div className="kb-theme-grid" role="group" aria-label="七套预设主题">{KANBAN_PRESETS.map(preset =>
+      <button className="kb-theme-option" type="button" key={preset.style} disabled={busy} aria-pressed={theme.style === preset.style}
+        onClick={() => save(preset)}>
+        <span className="kb-theme-swatch" aria-hidden="true" style={{background:preset.paper,color:preset.ink,borderColor:preset.accent}}>
+          Aa <i style={{background:preset.accent}} />
+        </span>
+        <span>{preset.name}</span>
+      </button>)}</div>
+    <fieldset disabled={busy}><legend>自定义配色与字号</legend><div className="kb-fields">
+      <label>背景色<input type="color" value={theme.paper} onChange={e => change("paper", e.target.value)} /></label>
+      <label>强调色<input type="color" value={theme.accent} onChange={e => change("accent", e.target.value)} /></label>
+      <label>文字色<input type="color" value={theme.ink} onChange={e => change("ink", e.target.value)} /></label>
+      <label>基准字号<select value={theme.fontSize} onChange={e => change("fontSize", Number(e.target.value))}>{Array.from({ length: 13 }, (_, i) => i + 12).map(n => <option key={n} value={n}>{n} px</option>)}</select></label>
     </div></fieldset>
-    <p className="kb-theme-sample" style={{ color: draft.ink, borderColor: draft.accent, fontSize: draft.fontSize }}>看板手记 · 今天的进展</p>
-    {owner && <div className="kb-actions"><button className="kb-primary" disabled={busy}>保存外观</button></div>}
+    <div className="kb-actions"><span className="kb-hint" role="status">{busy ? "正在保存…" : status}</span><button className="kb-primary" disabled={busy}>保存我的外观</button></div>
   </form>;
 }
 function HistoryPanel({ session, board, filter, update, openTask }) {
@@ -257,6 +266,8 @@ export default function KanbanPage() {
   const [drop, setDrop] = useState("");
   const [historyFilter, setHistoryFilter] = useState(() => ({ date: today(), member: "" }));
   const [attempt, retry] = useState(0);
+  const [themePreview, setThemePreview] = useState(null);
+  const [appearanceStatus, setAppearanceStatus] = useState("");
   const drag = useRef(null), saving = useRef(false);
   const sessionRef = useRef(session);
   sessionRef.current = session;
@@ -304,7 +315,7 @@ export default function KanbanPage() {
     document.addEventListener("visibilitychange", visible);
     return () => { ctrl.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", visible); };
   }, [session, refresh, attempt]);
-  const open = next => { setModal(next); setNotice(""); setConflict(false); setInvite(null); };
+  const open = next => { setModal(next); setNotice(""); setConflict(false); setInvite(null); setThemePreview(null); setAppearanceStatus(""); };
   const close = () => open(null);
   const createTeam = () => open({ type: "create" });
   const access = action => { if (board) action(); else if (!session.id) createTeam(); else setNotice("需要此团队的有效成员身份，请使用创建者发送的专属邀请。"); };
@@ -351,12 +362,23 @@ export default function KanbanPage() {
   const forMember = selected && board?.members.find(m => m.id === selected);
   const tasks = (board?.tasks || []).filter(t => !forMember || t.assigneeId === selected);
   const liveDetail = modal?.type === "detail" && board?.tasks.find(t => t.id === modal.id);
-  const theme = { ...DEFAULT_THEME, ...board?.theme };
-  const cssVars = { "--kb-accent": theme.accent, "--kb-on-accent": onAccent(theme.accent), "--kb-ink": theme.ink, "--kb-scale": (Number(theme.fontSize) || 16) / 16 };
+  const theme = { ...DEFAULT_THEME, ...board?.theme, ...board?.appearance, ...themePreview };
+  const cssVars = { "--kb-paper": theme.paper, "--kb-accent": theme.accent, "--kb-on-accent": onAccent(theme.accent), "--kb-ink": theme.ink, "--kb-scale": (Number(theme.fontSize) || 16) / 16 };
+  const preview = next => { setThemePreview(next); setAppearanceStatus(""); };
+  const saveAppearance = async ({ style, accent, ink, paper, fontSize }) => {
+    const appearance = { style, accent, ink, paper, fontSize };
+    preview(appearance);
+    if (await write("/appearance", "PATCH", { appearance }, board.revision, result => {
+      setBoard(prev => prev?.id === board.id ? { ...prev, appearance: result.appearance } : prev);
+    })) {
+      setThemePreview(null);
+      setAppearanceStatus("已保存，仅自己可见");
+    }
+  };
   const alert = notice && <p className="kb-alert" role="alert">{notice}</p>;
   const loading = session.token && !board && !connection;
   const openEditor = status => access(() => open({ type: "editor", status, revision: board.revision }));
-  return <div className="kb-page" style={cssVars}>
+  return <div className="kb-page" data-kb-style={theme.style} data-kb-tinted={theme.style !== "paper" || theme.paper !== DEFAULT_THEME.paper || undefined} style={cssVars}>
     <header className="kb-header">
       <nav className="kb-crumb" aria-label="面包屑"><a className="kb-brand" href="/" referrerPolicy="no-referrer"><Feather />古龙</a>
         <i>/</i><a href="/workflows" referrerPolicy="no-referrer">工作流</a><i>/</i><span aria-current="page">敏捷看板</span></nav>
@@ -420,8 +442,7 @@ export default function KanbanPage() {
             setInvite({ title:res.member.name + "的专属邀请", note:"成员已添加。此链接代表该成员的身份，请只发给本人。",
               label:"邀请链接", qrLabel:"成员专属邀请二维码", link:shareUrl(board.id, "invite", res.token) });
           })} />}
-        {modal.type === "theme" && <ThemePanel key={conflict ? board.revision : "draft"} theme={board.theme} owner={board.self.role === "owner"} busy={busy}
-          save={newTheme => write("/theme", "PATCH", { theme: newTheme }, conflict ? board.revision : modal.revision, close)} />}
+        {modal.type === "theme" && <ThemePanel theme={theme} busy={busy} preview={preview} save={saveAppearance} status={appearanceStatus} />}
         {modal.type === "history" && <HistoryPanel session={session} board={board} filter={historyFilter} update={setHistoryFilter} openTask={task => open({ type:"historical", task })} />}
         {modal.type === "historical" && <><TaskDetails board={board} task={modal.task} readonly /><div className="kb-actions"><button type="button" className="kb-secondary" onClick={() => open({ type:"history" })}>返回历史记录</button></div></>}
       </>}

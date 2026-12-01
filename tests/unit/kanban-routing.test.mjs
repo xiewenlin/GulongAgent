@@ -22,6 +22,7 @@ test("anonymous guards and validation run inside both real website API adapters"
     ["POST", `boards/${id}/tasks`, 404, "BOARD_NOT_FOUND"],
     ["POST", `boards/${id}/join`, 404, "JOIN_INVITE_INVALID"],
     ["POST", `boards/${id}/join-invite`, 404, "BOARD_NOT_FOUND"],
+    ["PATCH", `boards/${id}/appearance`, 404, "BOARD_NOT_FOUND"],
     ["POST", "boards", 400, "INVALID_TEXT"],
   ]) {
     const path = `/api/kanban/${suffix}`;

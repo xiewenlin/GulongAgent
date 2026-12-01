@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { KANBAN_PRESETS } from "../shared/kanban-appearances.mjs";
 
 const BASE = "/api/kanban/boards";
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -24,9 +25,11 @@ function newMember(board, name) {
   return { token, member: { id: randomUUID(), name, role: "member", tokenHash: digest(token) } };
 }
 function boardView(board, self) {
+  const appearance = board.appearances?.[self.id];
   return {
     id: board._id, teamName: board.teamName, revision: board.revision, theme: board.theme,
     members: board.members.map(publicMember), tasks: board.tasks, self: { id: self.id, role: self.role },
+    ...(appearance ? { appearance } : {}),
   };
 }
 function fields(input, allowed) {
@@ -170,7 +173,7 @@ export function registerKanbanRoutes(app, deps = {}) {
       const at = new Date(Math.max(now().getTime(), board.updatedAt.getTime()));
       const { set, response, task } = change(input, board, at);
       if (!set) return { ...response, revision: board.revision };
-      const updated = await boards.updateOne({ _id: board._id, revision: input.revision, "members.tokenHash": scope.tokenHash },
+      const updated = await boards.updateOne({ _id: board._id, revision: board.revision, "members.tokenHash": scope.tokenHash },
         { $set: { ...set, updatedAt: at, revision } }, { session });
       if (updated.matchedCount !== 1) conflict();
       if (task) {
@@ -229,6 +232,25 @@ export function registerKanbanRoutes(app, deps = {}) {
     const theme = { accent, ink, fontSize };
     return { set: { theme }, response: { theme } };
   }));
+  // Update only the member's preference, not the shared task/roster revision.
+  route("patch", "/:id/appearance", async (c) => {
+    const scope = identity(c);
+    const body = await readJson(c);
+    fields(body, ["appearance", "revision"]);
+    fields(body.appearance, ["style", "accent", "ink", "paper", "fontSize"]);
+    const { style, accent, ink, paper, fontSize } = body.appearance;
+    if (!KANBAN_PRESETS.some((preset) => preset.style === style) ||
+        ![accent, ink, paper].every((s) => typeof s === "string" && /^#[\da-f]{6}$/i.test(s)) ||
+        !Number.isInteger(fontSize) || fontSize < 12 || fontSize > 24) fail("INVALID_THEME", "请选择有效的风格、颜色与 12–24 的字号");
+    const appearance = { style, accent, ink, paper, fontSize };
+    const { boards, self } = await read(scope);
+    if (!ID.test(self.id)) notFound();
+    await limit("appearance:" + scope.id + ":" + self.id, 90);
+    const updated = await boards.updateOne({ _id: scope.id, "members.tokenHash": scope.tokenHash },
+      { $set: { ["appearances." + self.id]: appearance } });
+    if (updated.matchedCount !== 1) notFound();
+    return c.json({ appearance });
+  });
   route("post", "/:id/tasks", (c) => mutation(c, { event: true, status: 201 }, (body, board, at) => {
     if (board.tasks.length >= 250) fail("TASK_LIMIT", "看板任务已达 250 项上限", 409);
     const task = { id: randomUUID(), ...taskChanges(body, board, true), createdAt: at.toISOString(), updatedAt: at.toISOString() };

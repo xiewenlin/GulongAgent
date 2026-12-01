@@ -163,6 +163,34 @@
 .kb-invite img { background: white; border: 1px solid var(--kb-line); border-radius: 10px; }
 .kb-page .kb-join-option { border-top: 1px solid var(--kb-line); margin-top: 1em; padding-top: 1em; }
 .kb-share-actions { display: flex; flex-wrap: wrap; gap: .55em; }
+.kb-theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: .5em; }
+.kb-page .kb-theme-option { display: grid; gap: .28em; padding: .5em; background: var(--kb-card); border: 1px solid var(--kb-line); border-radius: 9px; text-align: left; }
+.kb-page .kb-theme-option[aria-pressed="true"], .kb-page .kb-theme-option:hover:not(:disabled) { border-color: var(--kb-accent); box-shadow: inset 0 0 0 1px var(--kb-accent); }
+.kb-theme-swatch { display: flex; align-items: center; justify-content: space-between; padding: .35em .55em; border: 1px solid; border-radius: 5px; font-size: 1.06em; font-weight: bold; }
+.kb-theme-swatch i { width: 1em; height: 1em; border-radius: 50%; }
+.kb-form legend { padding: 0 .3em; font-weight: 650; }
+.kb-page[data-kb-tinted] {
+  --kb-card: color-mix(in srgb, var(--kb-paper) 84%, white);
+  --kb-line: color-mix(in srgb, var(--kb-accent) 26%, var(--kb-paper));
+  --kb-rule: color-mix(in srgb, var(--kb-accent) 56%, var(--kb-paper));
+  --kb-muted: color-mix(in srgb, var(--kb-ink) 82%, var(--kb-paper));
+}
+.kb-page[data-kb-tinted] .kb-sidebar { background-image: none; }
+.kb-page[data-kb-tinted] .kb-lane {
+  --kb-edge: var(--kb-line);
+  --kb-field: color-mix(in srgb, var(--kb-lane-hue) 5%, var(--kb-paper));
+  --kb-cap: color-mix(in srgb, var(--kb-lane-hue) 14%, var(--kb-paper));
+  --kb-num: color-mix(in srgb, var(--kb-lane-hue) 21%, var(--kb-paper));
+  --kb-sign: color-mix(in srgb, var(--kb-lane-hue) 72%, var(--kb-ink));
+}
+.kb-page[data-kb-tinted] .kb-todo { --kb-lane-hue: var(--kb-accent); }
+.kb-page[data-kb-tinted] .kb-doing { --kb-lane-hue: #b16e2d; }
+.kb-page[data-kb-tinted] .kb-done { --kb-lane-hue: #518656; }
+.kb-page:is([data-kb-style="sea"], [data-kb-style="graphite"], [data-kb-style="peach"]) {
+  --kb-type: "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+}
+.kb-page[data-kb-style="graphite"] :is(.kb-lane,.kb-card,.kb-primary,.kb-secondary) { border-radius: 5px; }
+.kb-page:is([data-kb-style="iris"],[data-kb-style="peach"]) :is(.kb-lane,.kb-card) { border-radius: 20px; }
 .kb-theme-sample { padding: .75em; border-left: 4px solid; background: var(--kb-card); }
 .kb-page .kb-history { display: grid; gap: .45em; margin-top: 1em; }
 .kb-page .kb-history button { width: 100%; padding: .65em .8em; display: grid; gap: .25em; border: 1px solid var(--kb-line); border-radius: 9px; text-align: left; background: var(--kb-card); overflow-wrap: anywhere; }

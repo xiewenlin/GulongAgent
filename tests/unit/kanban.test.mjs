@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { registerKanbanRoutes } from "../../server/kanban.js";
 import { createKanbanMemory } from "../helpers/kanban-memory.mjs";
+import { KANBAN_PRESETS } from "../../shared/kanban-appearances.mjs";
 
 // A patch-only workspace may point at the original project's installed dependencies.
 const { Hono } = createRequire(process.env.KANBAN_TEST_DEPENDENCIES_FROM || import.meta.url)("hono");
@@ -142,4 +143,26 @@ test("generating a new invite revokes only the previous invite and expires at it
   assert.equal((await h.req("GET", a.path, joined.data.token)).status, 200);
   h.setClock(new Date(two.data.expiresAt).toISOString());
   assert.equal((await join(two.data.token, "过期")).status, 404);
+});
+
+test("seven personal presets and custom appearance persist only for the authenticated member", async () => {
+  const h = harness(), a = await h.create();
+  assert.equal(new Set(KANBAN_PRESETS.map(p => p.style)).size, 7);
+  const { data: joined } = await h.req("POST", a.path + "/members", a.token, { name: "成员", revision: 1 });
+  const target = a.path + "/appearance", member = joined.token;
+  const { name: _label, ...appearance } = KANBAN_PRESETS[2];
+  assert.equal((await h.req("PATCH", target, member, { appearance, revision: 2, memberId: "他人" })).status, 400);
+  assert.equal((await h.req("PATCH", target, member, { appearance: { ...appearance, style: "unknown" }, revision: 2 })).status, 400);
+  assert.equal((await h.req("PATCH", target, member, { appearance: { ...appearance, paper: "url(no)" }, revision: 2 })).status, 400);
+  assert.equal((await h.req("PATCH", target, null, { appearance, revision: 2 })).status, 404);
+  assert.equal((await h.req("PATCH", target, member, { appearance, revision: 2 })).status, 200);
+  const view = async (token) => (await h.req("GET", a.path, token)).data.board;
+  assert.deepEqual((await view(member)).appearance, appearance);
+  assert.equal((await view(a.token)).appearance, undefined);
+  for (const m of (await view(a.token)).members) assert.deepEqual(Object.keys(m).sort(), ["id", "name"]);
+  const custom = { ...appearance, ink: "#223344", paper: "#f9fafb", fontSize: 20 };
+  assert.equal((await h.req("PATCH", target, member, { appearance: custom, revision: 2 })).status, 200);
+  assert.deepEqual((await view(member)).appearance, custom);
+  assert.equal((await view(a.token)).theme.fontSize, 16);
+  assert.equal((await view(a.token)).revision, 2);
 });
