@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { KANBAN_PRESETS } from "../shared/kanban-appearances.mjs";
+import { buildKanbanReport, reportCohorts } from "./kanban-report.js";
 
 const BASE = "/api/kanban/boards";
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -153,7 +154,7 @@ export function registerKanbanRoutes(app, deps = {}) {
   const trusted = deps.isTrustedBrowserRequest ?? (async (c) => (await import("./security.js")).isTrustedBrowserRequest(c));
   const fingerprint = deps.fingerprintIp ?? (async (ip) => (await import("./security.js")).fingerprintIp(ip));
   const now = deps.now ?? (() => new Date());
-  let historyIndex, planHistoryIndex;
+  let historyIndex, planHistoryIndex, reportHistoryIndex;
   async function journal() {
     const records = await collection("kanbanTaskEvents");
     historyIndex ??= records.createIndex({ boardId: 1, at: -1, revision: -1 }, { name: "kanban_day_events" })
@@ -351,6 +352,37 @@ export function registerKanbanRoutes(app, deps = {}) {
       plans.findOne({ _id: planKey(board._id, month, week) })]);
     return c.json({ month, week, canEditMonth: canPlanMonth(self), monthly: monthly ? planView(monthly) : null,
       weekly: (weekly?.entries || []).map(planView) });
+  });
+  route("get", "/:id/plans/report", async (c) => {
+    const { board, self } = await read(identity(c));
+    const month = planMonth(c.req.query("month")), week = planWeek(c.req.query("week"), month);
+    await limit("plan-report-member:" + board._id + ":" + self.id, 30);
+    await limit("plan-report-board:" + board._id, 150);
+    const period = reportCohorts(board.tasks, month, week);
+    const asOf = new Date(Math.max(now().getTime(), board.updatedAt.getTime()));
+    let rows = [], quality = "observed";
+    if (period.ids.length) {
+      try {
+        const ledger = await collection("kanbanTaskEvents");
+        const ordering = { taskId: 1, at: 1, revision: 1 };
+        reportHistoryIndex ??= ledger.createIndex({ boardId: 1, ...ordering }, { name: "kanban_report_task_timeline", maxTimeMS: 5000 })
+          .catch(error => { reportHistoryIndex = undefined; throw error; });
+        await reportHistoryIndex;
+        const maximum = 16_000;
+        // Match IDs from the authorized board snapshot only. The revision fence
+        // excludes transitions committed after that snapshot even at equal times.
+        rows = await ledger.find({ boardId: board._id, taskId: { $in: period.ids }, at: { $lte: asOf },
+          revision: { $lte: board.revision } }, {
+          projection: { _id: 0, taskId: 1, at: 1, revision: 1, "task.status": 1 }, maxTimeMS: 3500,
+        }).sort(ordering).limit(maximum + 1).toArray();
+        if (rows.length > maximum) { rows = []; quality = "truncated"; }
+      } catch {
+        // Current counts remain useful even if the journal is expensive or
+        // unreachable. Fail closed instead of presenting a partial timing sum.
+        rows = []; quality = "unavailable";
+      }
+    }
+    return c.json(buildKanbanReport({ period, members: board.members, rows, quality, asOf }));
   });
   route("put", "/:id/plans/:kind", async (c) => {
     const scope = identity(c), kind = c.req.param("kind");

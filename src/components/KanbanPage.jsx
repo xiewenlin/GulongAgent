@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   ArrowClockwise, CalendarBlank, CaretDown, CheckCircle, CircleNotch, Clock,
-  Copy, DotsSixVertical, Feather, Tray, Palette, Plus, SquaresFour, User, Users, X,
+  Copy, DotsSixVertical, Feather, Tray, Palette, Plus, SquaresFour, User, Users, X, ChartBar,
 } from "@phosphor-icons/react";
 import QRCode from "qrcode";
 import { KANBAN_PRESETS } from "../../shared/kanban-appearances.mjs";
@@ -64,8 +64,10 @@ function startSession() {
   return { id, token, pending: TOKEN.test(pending) ? pending : "", join: JOIN_TOKEN.test(join) ? join : "" };
 }
 function cleanLocation(id) {
-  window.history.replaceState(window.history.state, "", "/kanban/" + enc(id));
+  window.history.replaceState(window.history.state, "", viewUrl(id, currentView()));
 }
+const currentView = () => new URLSearchParams(window.location.search).get("view") === "plans" ? "plans" : "board";
+const viewUrl = (id, view) => "/kanban" + (id ? "/" + enc(id) : "") + (view === "plans" ? "?view=plans" : "");
 function LaneSelect({ label, total, selected, busy, onChange }) {
   const ref = useRef(null);
   useEffect(() => { ref.current.indeterminate = selected > 0 && selected < total; }, [selected, total]);
@@ -332,6 +334,7 @@ function HistoryPanel({ session, board, filter, update, openTask }) {
 export default function KanbanPage() {
   const [session, setSession] = useState(startSession);
   const [board, setBoard] = useState(null);
+  const [view, setView] = useState(currentView);
   const [selected, select] = useState("");
   const [checked, setChecked] = useState({});
   const [modal, setModal] = useState(null);
@@ -347,6 +350,11 @@ export default function KanbanPage() {
   const [themePreview, setThemePreview] = useState(null);
   const [appearanceStatus, setAppearanceStatus] = useState("");
   const drag = useRef(null), saving = useRef(false);
+  useEffect(() => {
+    const syncView = () => setView(currentView());
+    window.addEventListener("popstate", syncView);
+    return () => window.removeEventListener("popstate", syncView);
+  }, []);
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const commitBoard = useCallback(next => {
@@ -466,7 +474,11 @@ export default function KanbanPage() {
     for (const id of ids) delete next[id];
     return next;
   });
-  const chooseMember = id => { select(id); setChecked({}); };
+  const goView = next => {
+    if (next !== currentView()) window.history.pushState(window.history.state, "", viewUrl(session.id, next));
+    setView(next);
+  };
+  const chooseMember = id => { select(id); setChecked({}); goView("board"); };
   const toggleTasks = (list, on) => setChecked(prior => {
     const next = { ...prior };
     for (const task of list) {
@@ -500,6 +512,9 @@ export default function KanbanPage() {
   };
   const alert = notice && <p className="kb-alert" role="alert">{notice}</p>;
   const loading = session.token && !board && !connection;
+  const planning = view === "plans";
+  const heading = planning ? "团队计划" : forMember ? forMember.name + "的看板" : "全员看板";
+  const teamName = board?.teamName || (loading ? "载入团队中" : "团队工作台");
   const openEditor = status => access(() => open({ type: "editor", status, revision: board.revision }));
   return <div className="kb-page" data-kb-style={theme.style} data-kb-tinted={theme.style !== "paper" || theme.paper !== DEFAULT_THEME.paper || undefined} style={cssVars}>
     <header className="kb-header">
@@ -509,25 +524,34 @@ export default function KanbanPage() {
         <button type="button" onClick={() => access(() => open({ type: "theme", revision: board.revision }))}><Palette /><span>外观</span><CaretDown className="kb-caret" /></button>
         <button type="button" onClick={() => access(() => open({ type: "team" }))}><Users /><span>团队管理</span></button>
         <button type="button" onClick={() => access(() => open({ type: "history" }))}><Clock /><span>历史记录</span></button>
-        {!board && <button type="button" onClick={() => open({ type:"login" })}><User /><span>团队登录</span></button>}
+        {!board && !planning && <button type="button" onClick={() => open({ type:"login" })}><User /><span>团队登录</span></button>}
       </nav>
     </header>
     <div className="kb-body"><aside className="kb-sidebar" aria-label="成员筛选"><div className="kb-side-inner">
-      <button type="button" className={"kb-filter kb-all" + (!forMember ? " is-active" : "")} onClick={() => chooseMember("")} aria-pressed={!forMember}><SquaresFour />全员看板</button>
-      <h2>团队成员</h2><div className="kb-member-list">{(board?.members || []).map(m => <button type="button" key={m.id} onClick={() => chooseMember(m.id)} aria-pressed={m.id === selected}
-        className={"kb-filter" + (m.id === selected ? " is-active" : "")}><User /><span>{m.name}</span></button>)}</div>
+      <a href={viewUrl(session.id, "plans")} className={"kb-filter kb-plans-nav" + (planning ? " is-active" : "")}
+        aria-current={planning ? "page" : undefined} onClick={e => {
+          if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+          e.preventDefault(); goView("plans");
+        }}><ChartBar />团队计划</a>
+      <button type="button" className={"kb-filter kb-all" + (!planning && !forMember ? " is-active" : "")} onClick={() => chooseMember("")} aria-pressed={!planning && !forMember}><SquaresFour />全员看板</button>
+      <h2>团队成员</h2><div className="kb-member-list">{(board?.members || []).map(m => <button type="button" key={m.id} onClick={() => chooseMember(m.id)} aria-pressed={!planning && m.id === selected}
+        className={"kb-filter" + (!planning && m.id === selected ? " is-active" : "")}><User /><span>{m.name}</span></button>)}</div>
       {!board && <p className="kb-side-empty">{loading ? "正在载入…" : "尚未加入团队"}</p>}
     </div></aside>
-    <main className="kb-main"><div className="kb-heading"><div><h1>{forMember ? forMember.name + "的看板" : "全员看板"}</h1>
-      <div className="kb-context"><span><Users />{board?.teamName || (loading ? "载入团队中" : "团队工作台")}</span><span><CalendarBlank /><time dateTime={today()}>{displayDay()}</time></span></div></div>
-      <button type="button" className="kb-primary kb-new" disabled={!!loading || busy} onClick={() => board ? openEditor("todo") : createTeam()}><Plus />{board ? "新建任务" : "创建团队"}</button>
+    <main className="kb-main"><div className="kb-heading"><div className="kb-heading-info"><h1 title={heading}>{heading}</h1>
+      <div className="kb-context"><span className="kb-context-team" title={teamName}><Users /><b>{teamName}</b></span>
+        <span className="kb-context-date" title={displayDay()}><CalendarBlank /><time dateTime={today()} aria-label={displayDay()}>
+          <span className="kb-date-full">{displayDay()}</span><span className="kb-date-short">{today().slice(5).replace("-", "/")}</span>
+        </time></span></div></div>
+      {!planning && <button type="button" className="kb-primary kb-new" disabled={!!loading || busy} onClick={() => board ? openEditor("todo") : createTeam()}><Plus />{board ? "新建任务" : "创建团队"}</button>}
+      {planning && !board && <button type="button" className="kb-primary kb-new" onClick={() => open({ type: "login" })}>团队登录</button>}
     </div>
     {connection && <div className="kb-banner" role="status">{connection} <button type="button" className="kb-link" onClick={() => retry(v => v + 1)}><ArrowClockwise /> 重试</button></div>}
     {warning && <div className="kb-banner" role="status">{warning}</div>}{!modal && alert}
     {!board && !loading && !connection && <div className="kb-banner">{session.id ? "此设备尚未加入这个团队。请使用创建者发给你的专属邀请链接。" : "创建团队，或打开团队发来的专属邀请，即可开始协作。"}</div>}
-    {board && <KanbanPlans key={board.id + ":" + board.self.id} board={board} selectedMember={forMember || null}
-      today={today()} call={planCall} refresh={planRefresh} />}
-    <section className="kb-lanes" aria-label="任务看板">{LANES.map(({ id, name, icon: Icon, next, action, batch }) => {
+    {planning && board && <KanbanPlans key={board.id + ":" + board.self.id} board={board}
+      today={today()} call={planCall} refresh={planRefresh} openTask={id => open({ type: "detail", id })} />}
+    {!planning && <section className="kb-lanes" aria-label="任务看板">{LANES.map(({ id, name, icon: Icon, next, action, batch }) => {
       const list = tasks.filter(t => t.status === id);
       const ids = list.filter(t => checked[t.id] === id).map(t => t.id);
       return <section key={id} aria-label={name} className={"kb-lane kb-" + id + (drop === id ? " kb-drop" : "")}
@@ -554,7 +578,7 @@ export default function KanbanPage() {
         </article>)}
         {!list.length && <p className="kb-empty">{loading ? "正在整理任务…" : board ? "暂无" + name + "任务" : "暂无任务"}</p>}</div>
       </section>;
-    })}</section></main></div>
+    })}</section>}</main></div>
     {!modal && session.join && !session.token && <Modal title="加入敏捷看板团队" busy={busy}
       onClose={() => { removeJoin(session.id); cleanLocation(session.id); setSession({ ...session, join: "" }); setNotice(""); }}>
       {alert}<JoinTeam busy={busy} submit={joinTeam} />

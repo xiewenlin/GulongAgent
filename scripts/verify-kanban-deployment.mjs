@@ -15,7 +15,7 @@ for (const value of origins) {
   const get = (path) => fetch(new URL(path, base), {
     credentials: "omit", method: "GET", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30000),
   });
-  for (const path of ["/kanban", "/kanban/" + id]) {
+  for (const path of ["/kanban", "/kanban/" + id, "/kanban/" + id + "?view=plans"]) {
     const page = await get(path);
     assert.equal(page.status, 200, `${base.origin}${path} 不可用`);
     assert.match(page.headers.get("content-type") || "", /text\/html/i);
@@ -33,6 +33,10 @@ for (const value of origins) {
   assert.equal(guarded.status, 404);
   assert.match(guarded.headers.get("cache-control") || "", /no-store/);
   assert.equal((await guarded.json()).code, "BOARD_NOT_FOUND", "匿名响应必须来自看板 API，而非 CDN 或 SPA");
+  const reportGuard = await get(`/api/kanban/boards/${id}/plans/report?month=2026-12&week=2026-11-30`);
+  assert.equal(reportGuard.status, 404);
+  assert.match(reportGuard.headers.get("cache-control") || "", /no-store/);
+  assert.equal((await reportGuard.json()).code, "BOARD_NOT_FOUND", "团队报表必须与看板使用相同的鉴权");
   if (catalog) {
     const response = await get("/api/workflows?" + new URLSearchParams({ q: "敏捷看板" }));
     assert.equal(response.status, 200);

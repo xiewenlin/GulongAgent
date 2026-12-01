@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import KanbanReport, { KanbanProgressCards } from "./KanbanReport.jsx";
 
 const DAY = 86_400_000;
 const iso = date => date.toISOString().slice(0, 10);
@@ -13,18 +14,23 @@ function weeksOf(month) {
   return weeks;
 }
 const fallbackError = e => e.detail || "未能保存或加载计划，请稍后重试。";
-export default function KanbanPlans({ board, selectedMember, today, call, refresh }) {
+export default function KanbanPlans({ board, today, call, refresh, openTask }) {
   const [month, setMonth] = useState(today.slice(0, 7));
   const [week, setWeek] = useState(() => iso(monday(new Date(today + "T00:00:00Z"))));
+  const [memberId, setMemberId] = useState("");
   const [result, setResult] = useState(null);
+  const [reportResult, setReportResult] = useState(null);
   const [edit, setEdit] = useState(null);
   const [history, setHistory] = useState(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [reload, setReload] = useState(0);
+  const [reportReload, setReportReload] = useState(0);
   const period = month + "/" + week;
   const plan = result?.period === period ? result.value : null;
-  const memberId = selectedMember?.id || "";
+  const selectedMember = board.members.find(member => member.id === memberId);
+  const reportState = reportResult?.period === period ? reportResult : null;
+  const report = reportState?.value;
   const isOwnView = memberId === board.self.id;
   const canEditMonth = plan?.canEditMonth && board.self.planAdmin === true;
   const weekly = (plan?.weekly || []).filter(entry => !memberId || entry.memberId === memberId);
@@ -40,6 +46,16 @@ export default function KanbanPlans({ board, selectedMember, today, call, refres
       .catch(e => { if (!ctrl.signal.aborted) setNotice(fallbackError(e)); });
     return () => ctrl.abort();
   }, [call, board.revision, month, week, period, reload]);
+  useEffect(() => {
+    const ctrl = new AbortController();
+    const query = new URLSearchParams({ month, week });
+    call("/plans/report?" + query, { signal: ctrl.signal })
+      .then(value => { if (!ctrl.signal.aborted) setReportResult({ period, value }); })
+      .catch(e => { if (!ctrl.signal.aborted) setReportResult(prior => ({
+        period, value: prior?.period === period ? prior.value : null, error: e.detail || "暂时无法读取执行报表。",
+      })); });
+    return () => ctrl.abort();
+  }, [call, board.revision, month, week, period, reportReload]);
   useEffect(() => { setEdit(null); setHistory(null); setNotice(""); }, [memberId]);
   const changePeriod = (nextMonth, nextWeek) => {
     setMonth(nextMonth); setWeek(nextWeek); setEdit(null); setHistory(null); setNotice("");
@@ -73,7 +89,7 @@ export default function KanbanPlans({ board, selectedMember, today, call, refres
   };
   return <section className="kb-planning" aria-label="团队计划">
     <div className="kb-planning-period">
-      <h2>{selectedMember ? "计划" : "团队计划"}</h2>
+      <h2>计划周期</h2>
       <label><span>月份</span><input type="month" value={month} disabled={busy || !!activeEdit} onChange={e => {
         const next = e.target.value, first = weeksOf(next)[0];
         if (/^[1-9]\d{3}-\d{2}$/.test(next) && first) changePeriod(next, first.value);
@@ -81,6 +97,19 @@ export default function KanbanPlans({ board, selectedMember, today, call, refres
       <label><span>周次</span><select value={week} disabled={busy || !!activeEdit} onChange={e => changePeriod(month, e.target.value)}>
         {weeksOf(month).map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
       </select></label>
+      <button type="button" className="kb-link" onClick={() => setReportReload(n => n + 1)}>更新报表</button>
+    </div>
+    {reportState?.error && <p className="kb-alert" role="alert">{reportState.error} {report && "当前显示上次成功的报表。"}</p>}
+    {!reportState && <p className="kb-hint" role="status">正在汇总月度与周度任务进度…</p>}
+    {report && <KanbanProgressCards report={report} month={month} week={week} />}
+    <div className="kb-plan-view-control">
+      <label><span>周计划视角</span><select value={memberId} onChange={e => setMemberId(e.target.value)} disabled={busy || !!activeEdit}>
+        <option value="">团队汇总</option>
+        {board.members.map(member => <option key={member.id} value={member.id}>
+          {member.id === board.self.id ? "我的周计划（" + member.name + "）" : member.name}
+        </option>)}
+      </select></label>
+      <p className="kb-hint">只筛选周计划内容，不改变团队报表统计。</p>
     </div>
     {notice && <p className="kb-alert" role="alert">{notice}</p>}
     <div className="kb-plan-grid">
@@ -97,7 +126,7 @@ export default function KanbanPlans({ board, selectedMember, today, call, refres
         </div>
         <p className="kb-hint">{selectedMember ? selectedMember.name + " · " : ""}
           {plan?.monthly ? "对应 " + month + " 团队月计划。" : "团队月计划未发布，可先填写个人周计划。"}
-          {!selectedMember && " 在左侧选择自己即可编辑个人周计划。"}</p>
+          {!selectedMember && " 在「周计划视角」选择自己即可编辑个人周计划。"}</p>
         {weekly.length ? <ul className="kb-week-list">{weekly.map(row => <li key={row.memberId}>
           <b>{name(row.memberId)}</b><p className="kb-plan-text">{row.body}</p>
         </li>)}</ul> : <p className="kb-hint">{selectedMember ? "该成员本周暂无计划。" : "本周暂无成员计划。"}</p>}
@@ -119,5 +148,6 @@ export default function KanbanPlans({ board, selectedMember, today, call, refres
         <p className="kb-plan-text">{row.body}</p>
       </li>)}</ul>
     </div>}
+    {report && <KanbanReport report={report} month={month} week={week} onTask={openTask} />}
   </section>;
 }

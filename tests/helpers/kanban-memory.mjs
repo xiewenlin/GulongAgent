@@ -73,7 +73,20 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
           }
           write({ ...doc, ...update.$set }, opts); return { matchedCount: 1 };
         },
-        find(query) {
+        find(query, options) {
+          if (name === "kanbanTaskEvents" && Array.isArray(query.taskId?.$in)) {
+            assert.deepEqual(options.projection, { _id: 0, taskId: 1, at: 1, revision: 1, "task.status": 1 });
+            assert.ok(query.boardId && query.at.$lte instanceof Date && Number.isSafeInteger(query.revision.$lte));
+            const ids = new Set(query.taskId.$in);
+            return { sort(ordering) {
+              assert.deepEqual(ordering, { taskId: 1, at: 1, revision: 1 });
+              return { limit(n) { return { toArray: async () => [...collections[name].values()]
+                .filter(row => row.boardId === query.boardId && ids.has(row.taskId) &&
+                  row.at <= query.at.$lte && row.revision <= query.revision.$lte)
+                .sort((a, b) => a.taskId.localeCompare(b.taskId) || a.at - b.at || a.revision - b.revision).slice(0, n)
+                .map(row => ({ taskId: row.taskId, at: row.at, revision: row.revision, task: { status: row.task.status } })) }; } };
+            } };
+          }
           return { sort() { return { limit(n) { return { toArray: async () => [...collections[name].values()]
             .filter(row => matches(row, query)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b._id.localeCompare(a._id)).slice(0, n) }; } }; } };
         },
