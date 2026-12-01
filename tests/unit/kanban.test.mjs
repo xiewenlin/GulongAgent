@@ -272,10 +272,12 @@ test("owner can appoint or revoke monthly planners; members keep only their own 
   const period = { month: "2026-12", week: "2026-11-30" };
   const monthly = { month: period.month, body: "月目标", revision: 0 };
   const weekly = { ...period, body: "周执行", revision: 0, monthRevision: 1 };
-  assert.equal((await plan(memberB.token, "weekly", weekly)).data.code, "MONTH_PLAN_REQUIRED");
+  const draft = await plan(memberB.token, "weekly", { ...weekly, week: "2026-12-07", monthRevision: null });
+  assert.equal(draft.status, 200); assert.equal(draft.data.plan.monthRevision, null);
+  assert.equal((await plan(a.token, "monthly", monthly)).status, 403);
   assert.equal((await plan(memberA.token, "monthly", monthly)).status, 403);
-  assert.equal((await setRole(memberA.token, "admin", 3)).status, 403);
-  assert.equal((await setRole(a.token, "admin", 3)).status, 200);
+  assert.equal((await setRole(memberA.token, "admin", 4)).status, 403);
+  assert.equal((await setRole(a.token, "admin", 4)).status, 200);
   assert.equal((await plan(memberA.token, "monthly", monthly)).status, 200);
   assert.equal((await plan(memberA.token, "weekly", weekly)).status, 200);
   assert.equal((await plan(memberB.token, "weekly", { ...weekly, memberId: memberA.member.id })).status, 400);
@@ -294,4 +296,22 @@ test("owner can appoint or revoke monthly planners; members keep only their own 
   assert.equal((await plan(memberB.token, "weekly", { ...weekly, revision: 1, monthRevision: 2 })).status, 503);
   const persisted = await h.req("GET", a.path + "/plans/history?month=" + period.month + "&week=" + period.week, a.token);
   assert.equal(persisted.data.records.length, 2);
+  const personal = await h.req("GET", a.path + "/plans/history?month=" + period.month + "&week=" + period.week + "&memberId=" + memberA.member.id, a.token);
+  assert.deepEqual(personal.data.records.map(record => record.memberId), [memberA.member.id]);
+});
+
+test("team creator must explicitly enable and can revoke their own monthly planner permission without transferring ownership", async () => {
+  const h = harness(), a = await h.create();
+  const board = (await h.req("GET", a.path, a.token)).data.board;
+  assert.equal(board.self.planAdmin, undefined);
+  const path = a.path + "/members/" + board.self.id + "/role";
+  const month = { month: "2026-12", body: "目标", revision: 0 };
+  const write = () => h.req("PUT", a.path + "/plans/monthly", a.token, month);
+  assert.equal((await write()).status, 403);
+  assert.deepEqual((await h.req("PATCH", path, a.token, { role: "admin", revision: 1 })).data,
+    { role: "owner", planAdmin: true, revision: 2 });
+  assert.equal((await write()).status, 200);
+  assert.equal((await h.req("PATCH", path, a.token, { role: "member", revision: 3 })).status, 200);
+  assert.equal((await write()).status, 403);
+  assert.equal((await h.req("GET", a.path, a.token)).data.board.self.role, "owner");
 });

@@ -176,7 +176,8 @@
 .kb-page .kb-planning { display: grid; gap: .7em; margin: 0 0 1.1em; }
 .kb-planning-period, .kb-plan-head { display: flex; align-items: center; flex-wrap: wrap; gap: .55em .9em; }
 .kb-planning-period h2 { margin-right: auto; font-size: 1.18em; }
-.kb-planning-period label { display: flex; align-items: center; gap: .35em; }
+.kb-planning-period label { display: inline-flex; align-items: center; gap: .35em; max-width: 100%; }
+.kb-planning-period label > span { flex: none; white-space: nowrap; }
 .kb-planning-period :is(input, select) {
   min-width: 0; max-width: 100%; min-height: 35px; border: 1px solid var(--kb-line);
   border-radius: 7px; padding: .25em .45em; background: var(--kb-card);

@@ -210,11 +210,11 @@ function TeamPanel({ board, invite, add, issue, myAccess, credentials, roleChang
   const [name, setName] = useState("");
   return <>
     <ul className="kb-roster">{board.members.map(m => <li key={m.id}><User /><span>{m.name}</span>
-      {m.id === board.self.id ? <small>我 · {roleName(board.self.role)}</small> :
+      {m.id === board.self.id ? <small>我 · {roleName(board.self.role)}{board.self.role === "owner" && m.planAdmin && " · 管理员"}</small> :
         (m.role === "admin" || m.id === board.ownerId) && <small>{roleName(m.id === board.ownerId ? "owner" : m.role)}</small>}
-      {board.self.role === "owner" && m.id !== board.self.id && <button type="button" className="kb-link" disabled={busy}
-        aria-label={(m.role === "admin" ? "取消管理员：" : "设为管理员：") + m.name}
-        onClick={() => roleChange(m.id, m.role === "admin" ? "member" : "admin")}>{m.role === "admin" ? "取消管理员" : "设为管理员"}</button>}
+      {board.self.role === "owner" && <button type="button" className="kb-link" disabled={busy}
+        aria-label={(m.planAdmin ? "取消管理员：" : "设为管理员：") + m.name}
+        onClick={() => roleChange(m.id, m.planAdmin ? "member" : "admin")}>{m.planAdmin ? "取消管理员" : "设为管理员"}</button>}
     </li>)}</ul>
     {board.self.role === "owner" ? <form className="kb-form" onSubmit={async e => { e.preventDefault(); if (name.trim() && await add(name.trim())) setName(""); }}>
       <label>成员姓名<input required value={name} maxLength={40} placeholder="输入成员姓名" onChange={e => setName(e.target.value)} /></label>
@@ -525,7 +525,8 @@ export default function KanbanPage() {
     {connection && <div className="kb-banner" role="status">{connection} <button type="button" className="kb-link" onClick={() => retry(v => v + 1)}><ArrowClockwise /> 重试</button></div>}
     {warning && <div className="kb-banner" role="status">{warning}</div>}{!modal && alert}
     {!board && !loading && !connection && <div className="kb-banner">{session.id ? "此设备尚未加入这个团队。请使用创建者发给你的专属邀请链接。" : "创建团队，或打开团队发来的专属邀请，即可开始协作。"}</div>}
-    {board && <KanbanPlans key={board.id + ":" + board.self.id} board={board} today={today()} call={planCall} refresh={planRefresh} />}
+    {board && <KanbanPlans key={board.id + ":" + board.self.id} board={board} selectedMember={forMember || null}
+      today={today()} call={planCall} refresh={planRefresh} />}
     <section className="kb-lanes" aria-label="任务看板">{LANES.map(({ id, name, icon: Icon, next, action, batch }) => {
       const list = tasks.filter(t => t.status === id);
       const ids = list.filter(t => checked[t.id] === id).map(t => t.id);

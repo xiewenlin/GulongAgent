@@ -21,7 +21,7 @@ const derive = async (password, salt) => {
 const userKey = (username) => digest("login:" + JSON.stringify(username));
 const hasToken = (member, hash) => member.tokenHash === hash || member.login?.tokenHash === hash;
 const membership = (hash) => ({ $or: [{ "members.tokenHash": hash }, { "members.login.tokenHash": hash }] });
-const canPlanMonth = role => role === "owner" || role === "admin";
+const canPlanMonth = member => member.role === "admin" || (member.role === "owner" && member.planAdmin === true);
 class BoardError extends Error {
   constructor(code, message, status = 400) { super(message); Object.assign(this, { code, status }); }
 }
@@ -44,8 +44,10 @@ function boardView(board, self) {
   return {
     id: board._id, teamName: board.teamName, revision: board.revision, theme: board.theme,
     ownerId: board.members.find(m => m.role === "owner")?.id,
-    members: board.members.map(m => ({ ...publicMember(m), ...(m.role === "admin" ? { role: "admin" } : {}) })),
-    tasks: board.tasks.map(taskWithProgress), self: { id: self.id, role: self.role, ...(self.login ? { username: self.login.username } : {}) },
+    members: board.members.map(m => ({ ...publicMember(m), ...(m.role === "admin" ? { role: "admin" } : {}),
+      ...(canPlanMonth(m) ? { planAdmin: true } : {}) })),
+    tasks: board.tasks.map(taskWithProgress), self: { id: self.id, role: self.role,
+      ...(canPlanMonth(self) ? { planAdmin: true } : {}), ...(self.login ? { username: self.login.username } : {}) },
     ...(appearance ? { appearance } : {}),
   };
 }
@@ -326,7 +328,14 @@ export function registerKanbanRoutes(app, deps = {}) {
     fields(body, ["revision", "role"]);
     if (!["member", "admin"].includes(body.role)) fail("INVALID_ROLE", "请选择普通成员或管理员");
     const member = board.members.find(m => m.id === c.req.param("memberId"));
-    if (!member || member.role === "owner") fail("MEMBER_ROLE_UNAVAILABLE", "不能修改创建者的角色或不存在的成员", 404);
+    if (!member) fail("MEMBER_ROLE_UNAVAILABLE", "没有找到该团队成员", 404);
+    if (member.role === "owner") {
+      const planAdmin = body.role === "admin";
+      if (planAdmin === canPlanMonth(member)) return { response: { role: "owner", planAdmin } };
+      // Self-appointment adds a planning permission; it never replaces or transfers ownership.
+      return { set: { members: board.members.map(m => m.id === member.id ? { ...m, planAdmin } : m) },
+        response: { role: "owner", planAdmin } };
+    }
     if (member.role === body.role) return { response: { role: member.role } };
     return { set: { members: board.members.map(m => m.id === member.id ? { ...m, role: body.role } : m) },
       response: { role: body.role } };
@@ -340,7 +349,7 @@ export function registerKanbanRoutes(app, deps = {}) {
     const plans = await collection("kanbanPlans");
     const [monthly, weekly] = await Promise.all([plans.findOne({ _id: planKey(board._id, month) }),
       plans.findOne({ _id: planKey(board._id, month, week) })]);
-    return c.json({ month, week, canEditMonth: canPlanMonth(self.role), monthly: monthly ? planView(monthly) : null,
+    return c.json({ month, week, canEditMonth: canPlanMonth(self), monthly: monthly ? planView(monthly) : null,
       weekly: (weekly?.entries || []).map(planView) });
   });
   route("put", "/:id/plans/:kind", async (c) => {
@@ -351,7 +360,7 @@ export function registerKanbanRoutes(app, deps = {}) {
     const monthly = kind === "monthly", month = planMonth(data.month), week = monthly ? null : planWeek(data.week, month);
     const body = text(data.body, 3000, "计划内容", false, true);
     if (!Number.isSafeInteger(data.revision) || data.revision < 0) fail("INVALID_REVISION", "计划版本不正确");
-    const allowed = self => { if (monthly && !canPlanMonth(self.role)) fail("PLAN_ADMIN_REQUIRED", "只有创建者或管理员可制定月计划", 403); };
+    const allowed = self => { if (monthly && !canPlanMonth(self)) fail("PLAN_ADMIN_REQUIRED", "只有管理员可制定月计划", 403); };
     const initial = await read(scope);
     allowed(initial.self);
     await limit("plans:" + scope.id + ":" + initial.self.id, 60);
@@ -366,14 +375,14 @@ export function registerKanbanRoutes(app, deps = {}) {
       const _id = planKey(scope.id, month, week);
       const stored = await plans.findOne({ _id }, { session });
       const monthPlan = monthly ? null : await plans.findOne({ _id: planKey(scope.id, month) }, { session });
-      if (!monthly && !monthPlan) fail("MONTH_PLAN_REQUIRED", "请等待管理员发布对应的月度计划", 409);
-      if (!monthly && data.monthRevision !== monthPlan.revision) {
+      const monthRevision = monthPlan?.revision ?? null;
+      if (!monthly && (data.monthRevision ?? null) !== monthRevision) {
         fail("PLAN_REVISION_CONFLICT", "月度计划已更新，请重新查看后提交", 409);
       }
       const previous = monthly ? stored : stored?.entries.find(entry => entry.memberId === self.id);
       if ((previous?.revision ?? 0) !== data.revision) fail("PLAN_REVISION_CONFLICT", "计划已有更新，请重新查看后提交", 409);
       const record = { month, week, body, revision: data.revision + 1, updatedAt: now().toISOString(),
-        updatedBy: self.id, ...(monthly ? {} : { memberId: self.id, monthRevision: monthPlan.revision }) };
+        updatedBy: self.id, ...(monthly ? {} : { memberId: self.id, monthRevision }) };
       const saved = monthly ? record : { month, week, entries: [
         ...(stored?.entries || []).filter(entry => entry.memberId !== self.id), record,
       ] };
@@ -389,16 +398,21 @@ export function registerKanbanRoutes(app, deps = {}) {
   });
   route("get", "/:id/plans/history", async (c) => {
     const scope = identity(c);
-    await read(scope);
+    const { board } = await read(scope);
     const month = planMonth(c.req.query("month"));
     const week = c.req.query("week") ? planWeek(c.req.query("week"), month) : null;
     const planId = planKey(scope.id, month, week);
+    const memberId = c.req.query("memberId");
+    if (memberId !== undefined && (!week || !board.members.some(m => m.id === memberId))) {
+      fail("INVALID_PLAN_MEMBER", "所选成员不属于本团队");
+    }
     await limit("plan-history:" + scope.id, 90);
     const events = await collection("kanbanPlanEvents");
     planHistoryIndex ??= events.createIndex({ boardId: 1, planId: 1, updatedAt: -1 }, { name: "kanban_plan_history" })
       .catch(error => { planHistoryIndex = undefined; throw error; });
     await planHistoryIndex;
-    const rows = await events.find({ boardId: scope.id, planId }).sort({ updatedAt: -1, _id: -1 }).limit(50).toArray();
+    const rows = await events.find({ boardId: scope.id, planId, ...(memberId ? { memberId } : {}) })
+      .sort({ updatedAt: -1, _id: -1 }).limit(50).toArray();
     return c.json({ records: rows.map(planView) });
   });
   route("patch", "/:id/theme", (c) => mutation(c, { owner: true }, (body, board) => {
