@@ -64,6 +64,19 @@ function currentRoute() {
   return window.location.pathname + window.location.search + window.location.hash;
 }
 
+function scrollToPageAnchor() {
+  const { pathname, hash } = window.location;
+  // The standalone board consumes its fragment as a member invitation, not a DOM anchor.
+  if (!hash || pathname === "/kanban" || pathname.startsWith("/kanban/")) return;
+  let id;
+  try { id = decodeURIComponent(hash.slice(1)); } catch { return; }
+  window.setTimeout(() => {
+    if (window.location.pathname === pathname && window.location.hash === hash) {
+      document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, 20);
+}
+
 export function App() {
   const [route, setRoute] = useState(currentRoute);
   const [user, setUser] = useState(null);
@@ -246,8 +259,7 @@ export function App() {
     setAccountOpen(false);
     window.scrollTo({ top: 0, behavior: "instant" });
     trackAnalyticsEvent("PAGE_VIEW", { path: `${window.location.pathname}${window.location.search}` });
-    const hash = window.location.hash;
-    if (hash) setTimeout(() => document.querySelector(hash)?.scrollIntoView({ behavior: "smooth" }), 20);
+    scrollToPageAnchor();
   }, [route]);
 
   function navigate(to) {
@@ -258,9 +270,7 @@ export function App() {
     }
     window.history.pushState({}, "", to);
     setRoute(currentRoute());
-    if (window.location.hash) {
-      window.setTimeout(() => document.querySelector(window.location.hash)?.scrollIntoView({ behavior: "smooth" }), 20);
-    }
+    scrollToPageAnchor();
   }
 
   const openAuth = useCallback((mode = "login") => {

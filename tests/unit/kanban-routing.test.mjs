@@ -41,6 +41,10 @@ test("standalone client route and share-link privacy cover entry and deep links"
   assert.match(client, /import\(["']\.\/components\/KanbanPage\.jsx["']\)/);
   assert.match(client, /pathname === "\/kanban" \|\| pathname\.startsWith\("\/kanban\/"\)/);
   assert.match(client, /<KanbanPage\s[^>]*boardId=/);
+  const anchorHandler = client.slice(client.indexOf("function scrollToPageAnchor()"), client.indexOf("export function App()"));
+  assert.match(anchorHandler, /if \(!hash \|\| pathname === "\/kanban" \|\| pathname\.startsWith\("\/kanban\/"\)\) return;/);
+  assert.match(anchorHandler, /document\.getElementById\(id\)/);
+  assert.doesNotMatch(client, /querySelector\((?:window\.location\.)?hash\)/);
   for (const path of ["/kanban", `/kanban/${id}`, `/kanban/${id}#invite=invalid`]) assert.equal(isPrivateLetterPath(path), true);
   assert.equal(isPrivateLetterPath("/kanban-public"), false);
   const headers = config.headers.find((route) => route.source === "/kanban/:path*")?.headers;
