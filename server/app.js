@@ -106,6 +106,7 @@ import { creditGulongEngineSubscriptionBalance } from "./gulong-engine-billing.j
 import { registerH3SharedRoutes } from "./h3-shared.js";
 import { registerCodexMarketRoutes } from "./codex-market.js";
 import { registerBirthdayWallRoutes } from "./birthday-wall.js";
+import { registerKanbanRoutes } from "./kanban.js";
 import { registerLoveLetterRoutes } from "./love-letter.js";
 import { registerBirthdayRecordAdminRoutes } from "./birthday-records-admin.js";
 import { isPrivateLetterPath } from "../shared/private-page.js";
@@ -949,6 +950,16 @@ function workflowJson(workflow) {
 
 async function ensureDefaultPublicWorkflows() {
   const tombstones = await getCollection("publicWorkflowTombstones");
+  const kanbanDeleted = await tombstones.findOne({ _id: "agile-kanban" }, { projection: { _id: 1 } });
+  if (!kanbanDeleted) await (await getCollection("publicWorkflows")).updateOne(
+    { systemKey: "agile-kanban" },
+    { $setOnInsert: {
+      name: "敏捷看板", description: "免注册的团队任务板。按成员查看任务，在待处理、进行中、已完成三条泳道间协作，按日期回看进度。",
+      url: "/kanban", imageMode: "bundled", imageUrl: "/workflows/kanban-tile.webp",
+      status: "active", sort: 3, createdAt: new Date(), updatedAt: new Date(),
+    } },
+    { upsert: true },
+  );
   const birthdayDeleted = await tombstones.findOne({ _id: "birthday-wall" }, { projection: { _id: 1 } });
   if (!birthdayDeleted) await (await getCollection("publicWorkflows")).updateOne(
     { systemKey: "birthday-wall" },
@@ -3374,6 +3385,7 @@ registerCodexMarketRoutes(app, {
   requireTrustedMutation,
 });
 registerBirthdayWallRoutes(app, { authenticate, isTrustedBrowserRequest, fingerprintIp });
+registerKanbanRoutes(app);
 registerLoveLetterRoutes(app, { isTrustedBrowserRequest, fingerprintIp });
 registerBirthdayRecordAdminRoutes(app, { requireAdmin, requireTrustedMutation });
 registerEnglishDesktopAuthRoutes(app);

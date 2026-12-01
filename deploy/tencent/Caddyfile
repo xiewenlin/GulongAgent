@@ -24,7 +24,7 @@ https://111.229.70.235 {
 		}
 	}
 
-	@loveLetterApi path /api/love-letters /api/love-letters/*
+	@loveLetterApi path /api/love-letters /api/love-letters/* /api/kanban/*
 	handle @loveLetterApi {
 		header {
 			Referrer-Policy "no-referrer"
@@ -45,7 +45,7 @@ https://111.229.70.235 {
 		file_server
 	}
 
-	@loveLetter path /love-letter /love-letter/*
+	@loveLetter path /love-letter /love-letter/* /kanban /kanban/*
 	handle @loveLetter {
 		root * /opt/gulong/current/dist/client
 		header {
@@ -70,7 +70,7 @@ https://111.229.70.235 {
 	# Keep this out of the deferred -Server block, which otherwise overwrites
 	# the stricter private-letter policy when the response is committed.
 	@standardReferrer {
-		not path /love-letter /love-letter/* /api/love-letters /api/love-letters/*
+		not path /love-letter /love-letter/* /api/love-letters /api/love-letters/* /kanban /kanban/* /api/kanban/*
 	}
 	header @standardReferrer Referrer-Policy "strict-origin-when-cross-origin"
 

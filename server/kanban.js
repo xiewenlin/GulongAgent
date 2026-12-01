@@ -1,0 +1,221 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+
+const BASE = "/api/kanban/boards";
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const DAY = 86_400_000;
+const MAX_BODY = 16_384;
+const THEME = { accent: "#ad4f2b", ink: "#382414", fontSize: 16 };
+const STATUSES = new Set(["todo", "doing", "done"]);
+const generateToken = () => "kb_" + randomBytes(32).toString("base64url");
+const digest = (s) => createHash("sha256").update("kanban:v1:").update(s).digest("hex");
+class BoardError extends Error {
+  constructor(code, message, status = 400) { super(message); Object.assign(this, { code, status }); }
+}
+function fail(code, message, status) { throw new BoardError(code, message, status); }
+function notFound() { fail("BOARD_NOT_FOUND", "此看板不存在，或邀请凭据无效", 404); }
+function conflict() { fail("REVISION_CONFLICT", "看板已被其他成员更新，请刷新后重试", 409); }
+const publicMember = ({ id, name }) => ({ id, name });
+function boardView(board, self) {
+  return {
+    id: board._id, teamName: board.teamName, revision: board.revision, theme: board.theme,
+    members: board.members.map(publicMember), tasks: board.tasks, self: { id: self.id, role: self.role },
+  };
+}
+function fields(input, allowed) {
+  if (input === null || typeof input !== "object" || Array.isArray(input) ||
+      Object.keys(input).some((k) => !allowed.includes(k))) fail("INVALID_FIELDS", "请求包含不支持的字段");
+}
+function text(value, max, label, optional = false, multiline = false) {
+  if (optional && value == null) return "";
+  if (typeof value !== "string") fail("INVALID_TEXT", label + "格式不正确");
+  const normalized = value.replace(/\r\n?/g, "\n").trim();
+  if ((!optional && !normalized) || [...normalized].length > max ||
+      /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/u.test(normalized) || (!multiline && normalized.includes("\n"))) {
+    fail("INVALID_TEXT", label + "不可超出 " + max + " 字、为空或包含不支持的字符");
+  }
+  return normalized;
+}
+function calendarDate(date) {
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) fail("INVALID_DATE", "日期格式应为 YYYY-MM-DD");
+  const utc = new Date(date + "T00:00:00.000Z");
+  if (!Number.isFinite(utc.getTime()) || utc.toISOString().slice(0, 10) !== date) fail("INVALID_DATE", "日期无效");
+  return utc;
+}
+function taskChanges(body, board, creating) {
+  fields(body, ["revision", "title", "description", "status", "assigneeId", "dueDate"]);
+  const result = {};
+  if (creating || "title" in body) result.title = text(body.title, 120, "任务标题");
+  if (creating || "description" in body) result.description = text(body.description, 2000, "任务详情", true, true);
+  if (creating || "status" in body) {
+    result.status = "status" in body ? body.status : "todo";
+    if (!STATUSES.has(result.status)) fail("INVALID_STATUS", "未知的任务状态");
+  }
+  if (creating || "assigneeId" in body) {
+    result.assigneeId = body.assigneeId ?? "";
+    if (result.assigneeId !== "" && !board.members.some((m) => m.id === result.assigneeId)) fail("INVALID_ASSIGNEE", "负责人不在本团队内");
+  }
+  if (creating || "dueDate" in body) {
+    result.dueDate = body.dueDate ?? "";
+    if (result.dueDate !== "") calendarDate(result.dueDate);
+  }
+  if (!Object.keys(result).length) fail("EMPTY_CHANGE", "没有要保存的任务字段");
+  return result;
+}
+async function readJson(c) {
+  if (!/^application\/json(?:\s*;|$)/i.test(c.req.header("content-type") || "")) fail("INVALID_JSON", "请提交 JSON 数据", 415);
+  const tooLarge = () => fail("PAYLOAD_TOO_LARGE", "提交内容过长", 413);
+  if (Number(c.req.header("content-length")) > MAX_BODY) tooLarge();
+  // Also bound chunked or unlabelled requests before parsing or buffering the full body.
+  const reader = c.req.raw.body?.getReader();
+  if (!reader) fail("INVALID_JSON", "提交内容为空");
+  try {
+    const chunks = []; let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if ((size += value.byteLength) > MAX_BODY) { void reader.cancel().catch(() => {}); tooLarge(); }
+      chunks.push(value);
+    }
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size)));
+  } catch (error) {
+    if (error instanceof BoardError) throw error;
+    fail("INVALID_JSON", "提交的 JSON 数据无效");
+  } finally { reader.releaseLock(); }
+}
+
+// Isolate the anonymous capability domain from existing Gulong account sessions.
+// Lazy imports also allow domain tests without booting the production app or DB.
+export function registerKanbanRoutes(app, deps = {}) {
+  const collection = deps.getCollection ?? (async (name) => (await import("./db.js")).getCollection(name));
+  const transact = deps.transaction ?? (async (fn) => (await import("./db.js")).withDatabaseTransaction(fn));
+  const rate = deps.enforceRateLimit ?? (async (...args) => (await import("./rate-limit.js")).enforceRateLimit(...args));
+  const trusted = deps.isTrustedBrowserRequest ?? (async (c) => (await import("./security.js")).isTrustedBrowserRequest(c));
+  const fingerprint = deps.fingerprintIp ?? (async (ip) => (await import("./security.js")).fingerprintIp(ip));
+  const now = deps.now ?? (() => new Date());
+  let historyIndex;
+  async function journal() {
+    const records = await collection("kanbanTaskEvents");
+    historyIndex ??= records.createIndex({ boardId: 1, at: -1, revision: -1 }, { name: "kanban_day_events" })
+      .catch((e) => { historyIndex = undefined; throw e; });
+    await historyIndex;
+    return records;
+  }
+  async function limit(key, quantity, windowMs = 60_000) {
+    if (!(await rate("kanban:" + key, { limit: quantity, windowMs })).allowed) fail("RATE_LIMITED", "操作过于频繁，请稍后重试", 429);
+  }
+  function route(method, path, fn) {
+    app[method](BASE + path, async (c) => {
+      c.header("Cache-Control", "private, no-store"); c.header("Referrer-Policy", "no-referrer");
+      try {
+        if (method !== "get" && (!await trusted(c) || c.req.header("sec-fetch-site") === "cross-site")) fail("ORIGIN_REJECTED", "请在本站看板页面提交", 403);
+        return await fn(c);
+      } catch (err) {
+        return err instanceof BoardError ? c.json({ code: err.code, message: err.message }, err.status)
+          : c.json({ code: "KANBAN_UNAVAILABLE", message: "看板暂时不可用，请稍后刷新查看" }, 503);
+      }
+    });
+  }
+  function identity(c) {
+    const id = c.req.param("id");
+    const m = /^Bearer (kb_[A-Za-z0-9_-]{43})$/.exec(c.req.header("authorization") || "");
+    if (!ID.test(id || "") || !m) notFound();
+    return { id, tokenHash: digest(m[1]) };
+  }
+  async function read(scope, session) {
+    const boards = await collection("kanbanBoards");
+    const board = await boards.findOne({ _id: scope.id, "members.tokenHash": scope.tokenHash }, { session });
+    const self = board?.members.find((m) => m.tokenHash === scope.tokenHash);
+    if (!self) notFound();
+    return { board, self, boards };
+  }
+  route("post", "", async (c) => {
+    const input = await readJson(c);
+    fields(input, ["teamName", "ownerName"]);
+    const teamName = text(input.teamName, 60, "团队名称"), name = text(input.ownerName, 40, "创建者姓名");
+    const ip = (c.req.header("x-forwarded-for") || "local").split(",")[0].trim().slice(0, 80);
+    await limit("create-ip:" + await fingerprint(ip), 10, DAY);
+    // Shared ceiling also applies behind proxies where forwarding headers may be spoofed.
+    await limit("create-global", 500, DAY);
+    const id = randomUUID(), token = generateToken(), at = now();
+    const member = { id: randomUUID(), name, role: "owner", tokenHash: digest(token) };
+    await (await collection("kanbanBoards")).insertOne({ _id: id, teamName, revision: 1, theme: THEME, members: [member], tasks: [], createdAt: at, updatedAt: at });
+    return c.json({ boardId: id, token }, 201);
+  });
+  route("get", "/:id", async (c) => {
+    const { board, self } = await read(identity(c));
+    return c.json({ board: boardView(board, self) });
+  });
+  async function mutation(c, { owner = false, event = false, status = 200 } = {}, change) {
+    const scope = identity(c), input = await readJson(c);
+    if (!Number.isSafeInteger(input?.revision) || input.revision < 1) fail("INVALID_REVISION", "必须带上当前看板版本");
+    const allowed = ({ self }) => { if (owner && self.role !== "owner") fail("OWNER_REQUIRED", "只有团队创建者可以进行此操作", 403); };
+    // Authenticate before creating/charging a throttle bucket or provisioning storage.
+    allowed(await read(scope));
+    await limit("write:" + scope.id, 120);
+    const events = event ? await journal() : undefined;
+    const result = await transact(async (session) => {
+      const ctx = await read(scope, session);
+      allowed(ctx);
+      const { board, boards } = ctx;
+      if (board.revision !== input.revision) conflict();
+      const revision = board.revision + 1;
+      const at = new Date(Math.max(now().getTime(), board.updatedAt.getTime()));
+      const { set, response, task } = change(input, board, at);
+      if (!set) return { ...response, revision: board.revision };
+      const updated = await boards.updateOne({ _id: board._id, revision: input.revision, "members.tokenHash": scope.tokenHash },
+        { $set: { ...set, updatedAt: at, revision } }, { session });
+      if (updated.matchedCount !== 1) conflict();
+      if (task) {
+        const assigneeName = board.members.find((m) => m.id === task.assigneeId)?.name || "";
+        await events.insertOne({ _id: board._id + ":" + revision, boardId: board._id, taskId: task.id, revision, at, task: { ...task, assigneeName } }, { session });
+      }
+      return { ...response, revision };
+    });
+    return c.json(result, status);
+  }
+  route("post", "/:id/members", (c) => mutation(c, { owner: true, status: 201 }, (body, board) => {
+    fields(body, ["name", "revision"]);
+    const name = text(body.name, 40, "成员姓名"), key = (s) => s.normalize("NFKC").toLowerCase();
+    if (board.members.some((m) => key(m.name) === key(name))) fail("DUPLICATE_MEMBER", "已有同名成员，请换一个显示名", 409);
+    if (board.members.length >= 100) fail("MEMBER_LIMIT", "团队成员已达 100 人上限", 409);
+    const token = generateToken(), member = { id: randomUUID(), name, role: "member", tokenHash: digest(token) };
+    return { set: { members: [...board.members, member] }, response: { member: publicMember(member), token } };
+  }));
+  route("patch", "/:id/theme", (c) => mutation(c, { owner: true }, (body, board) => {
+    fields(body, ["theme", "revision"]); fields(body.theme, ["accent", "ink", "fontSize"]);
+    const { accent, ink, fontSize } = { ...board.theme, ...body.theme };
+    if (![accent, ink].every((s) => typeof s === "string" && /^#[\da-f]{6}$/i.test(s)) ||
+        !Number.isInteger(fontSize) || fontSize < 12 || fontSize > 24) fail("INVALID_THEME", "请选择有效的颜色和 12–24 的字号");
+    const theme = { accent, ink, fontSize };
+    return { set: { theme }, response: { theme } };
+  }));
+  route("post", "/:id/tasks", (c) => mutation(c, { event: true, status: 201 }, (body, board, at) => {
+    if (board.tasks.length >= 250) fail("TASK_LIMIT", "看板任务已达 250 项上限", 409);
+    const task = { id: randomUUID(), ...taskChanges(body, board, true), createdAt: at.toISOString(), updatedAt: at.toISOString() };
+    return { set: { tasks: [...board.tasks, task] }, response: { task }, task };
+  }));
+  route("patch", "/:id/tasks/:taskId", (c) => mutation(c, { event: true }, (body, board, at) => {
+    const prior = board.tasks.find((t) => t.id === c.req.param("taskId"));
+    if (!prior) fail("TASK_NOT_FOUND", "此看板中没有找到任务", 404);
+    const changes = taskChanges(body, board, false);
+    if (Object.entries(changes).every(([k, v]) => prior[k] === v)) return { response: { task: prior } };
+    const task = { ...prior, ...changes, updatedAt: at.toISOString() };
+    return { set: { tasks: board.tasks.map((t) => t.id === task.id ? task : t) }, response: { task }, task };
+  }));
+  route("get", "/:id/history", async (c) => {
+    const { board } = await read(identity(c));
+    const date = c.req.query("date"), midnightUTC = calendarDate(date);
+    const keyword = text(c.req.query("member"), 40, "成员关键词", true).normalize("NFKC").toLowerCase();
+    const cutoff = new Date(midnightUTC.getTime() + DAY - 8 * 3_600_000);
+    await limit("history:" + board._id, 90);
+    // Group before filtering the assignee: an earlier assignment must not be revived.
+    const tasks = await (await journal()).aggregate([
+      { $match: { boardId: board._id, at: { $lt: cutoff } } },
+      { $sort: { at: -1, revision: -1 } },
+      { $group: { _id: "$taskId", task: { $first: "$task" } } },
+      { $replaceRoot: { newRoot: "$task" } },
+      { $sort: { createdAt: 1, id: 1 } },
+    ], { maxTimeMS: 8000 }).toArray();
+    return c.json({ date, tasks: keyword ? tasks.filter((t) => t.assigneeName.normalize("NFKC").toLowerCase().includes(keyword)) : tasks });
+  });
+}

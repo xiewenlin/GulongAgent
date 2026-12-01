@@ -1,0 +1,108 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { registerKanbanRoutes } from "../../server/kanban.js";
+import { createKanbanMemory } from "../helpers/kanban-memory.mjs";
+
+// A patch-only workspace may point at the original project's installed dependencies.
+const { Hono } = createRequire(process.env.KANBAN_TEST_DEPENDENCIES_FROM || import.meta.url)("hono");
+const base = "/api/kanban/boards";
+function harness() {
+  const app = new Hono();
+  let clock = new Date("2026-11-30T15:59:59.999Z");
+  const { deps, collections, failJournal } = createKanbanMemory({ now: () => clock });
+  registerKanbanRoutes(app, deps);
+  async function req(method, path, token, body, extraHeaders = {}) {
+    const headers = { ...(token ? { authorization: "Bearer " + token } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }), ...extraHeaders };
+    const response = await app.request("https://kanban.test" + path, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return { status: response.status, headers: response.headers, data: await response.json() };
+  }
+  async function create() {
+    const { status, data } = await req("POST", base, null, { teamName: "协作组", ownerName: "组长" });
+    assert.equal(status, 201); return { path: base + "/" + data.boardId, token: data.token, id: data.boardId };
+  }
+  return { req, create, collections, setClock: (d) => { clock = new Date(d); }, failJournal };
+}
+
+test("teams authenticate solely by scoped random credentials; owner-only invites, membership and themes", async () => {
+  const h = harness(), a = await h.create(), b = await h.create();
+  assert.match(a.token, /^kb_[\w-]{43}$/);
+  assert.notEqual(a.token, b.token);
+  let r = await h.req("GET", a.path, a.token);
+  assert.equal(r.headers.get("cache-control"), "private, no-store");
+  const board = r.data.board;
+  assert.equal(board.teamName, "协作组"); assert.equal(board.self.role, "owner");
+  assert.deepEqual(board.members, [{ id: board.self.id, name: "组长" }]);
+  assert.ok(!JSON.stringify(h.collections.kanbanBoards.get(a.id)).includes(a.token));
+  for (const path of [a.path, a.path + "/history?date=2026-11-30"]) {
+    assert.equal((await h.req("GET", path, b.token)).status, 404);
+    assert.equal((await h.req("GET", path)).status, 404);
+  }
+  assert.equal((await h.req("GET", a.path + "?token=" + a.token)).status, 404);
+  assert.equal((await h.req("POST", a.path + "/members", a.token, { name: "新成员", role: "owner", revision: 1 })).status, 400);
+  r = await h.req("POST", a.path + "/members", a.token, { name: "新成员", revision: 1 });
+  assert.equal(r.status, 201);
+  const invite = r.data;
+  assert.deepEqual(Object.keys(invite.member).sort(), ["id", "name"]);
+  assert.ok(!JSON.stringify(h.collections.kanbanBoards.get(a.id)).includes(invite.token));
+  const joined = (await h.req("GET", a.path, invite.token)).data.board;
+  assert.deepEqual(joined.self, { id: invite.member.id, role: "member" });
+  assert.ok(!JSON.stringify(joined).includes("tokenHash"));
+  assert.equal((await h.req("POST", a.path + "/members", invite.token, { name: "其他", revision: 2 })).status, 403);
+  assert.equal((await h.req("PATCH", a.path + "/theme", invite.token, { theme: { fontSize: 20 }, revision: 2 })).status, 403);
+  assert.equal((await h.req("PATCH", a.path + "/theme", a.token, { theme: { accent: "url(no)" }, revision: 2 })).status, 400);
+  r = await h.req("PATCH", a.path + "/theme", a.token, { theme: { accent: "#336677", fontSize: 18 }, revision: 2 });
+  assert.equal(r.status, 200); assert.equal(r.data.theme.fontSize, 18);
+  assert.equal((await h.req("GET", a.path, invite.token)).data.board.theme.accent, "#336677");
+});
+
+test("Shanghai day-end task history returns original detail and assignment, not current state or earlier assignments", async () => {
+  const h = harness(), a = await h.create();
+  const ownerId = (await h.req("GET", a.path, a.token)).data.board.self.id;
+  const { data: invite } = await h.req("POST", a.path + "/members", a.token, { name: "阿青", revision: 1 });
+  const r = await h.req("POST", a.path + "/tasks", invite.token, { revision: 2, title: "编辑任务", description: "原详情\n完整第二行", assigneeId: ownerId, dueDate: "2026-12-15" });
+  assert.equal(r.status, 201);
+  const taskPath = a.path + "/tasks/" + r.data.task.id;
+  assert.equal(r.data.task.status, "todo");
+  h.setClock("2026-11-30T16:00:00.000Z");
+  let changed = await h.req("PATCH", taskPath, a.token, { revision: 3, title: "执行任务", description: "新详情", status: "doing", assigneeId: invite.member.id });
+  assert.equal(changed.status, 200); assert.equal(changed.data.revision, 4);
+  changed = await h.req("PATCH", taskPath, invite.token, { revision: 4, status: "done" });
+  assert.equal(changed.status, 200); assert.equal(changed.data.task.status, "done");
+  assert.equal((await h.req("GET", a.path, a.token)).data.board.tasks[0].description, "新详情");
+  const hist = async (date, member = "") => (await h.req("GET", a.path + "/history?date=" + date + "&member=" + encodeURIComponent(member), invite.token)).data.tasks;
+  assert.deepEqual(await hist("2026-11-29"), []);
+  assert.deepEqual(await hist("2026-11-30", "组"), [{ ...r.data.task, assigneeName: "组长" }]);
+  assert.deepEqual(await hist("2026-12-01", "组"), []);
+  assert.deepEqual(await hist("2026-12-01", "青"), [{ ...changed.data.task, assigneeName: "阿青" }]);
+  assert.equal((await h.req("GET", a.path + "/history?date=2026-02-31", a.token)).status, 400);
+});
+
+test("optimistic edits reject lost updates; failure to append journal rolls back the entire change", async () => {
+  const h = harness(), a = await h.create();
+  const createTask = (title) => h.req("POST", a.path + "/tasks", a.token, { revision: 1, title });
+  const responses = await Promise.all([createTask("任务 A"), createTask("任务 B")]);
+  assert.deepEqual(responses.map((r) => r.status).sort(), [201, 409]);
+  const task = responses.find((r) => r.status === 201).data.task;
+  const taskPath = a.path + "/tasks/" + task.id;
+  assert.equal((await h.req("PATCH", taskPath, a.token, { revision: 2, assigneeId: "他组成员" })).status, 400);
+  assert.equal((await h.req("PATCH", taskPath, a.token, { revision: 2, dueDate: "2026-02-29" })).status, 400);
+  assert.equal((await h.req("PATCH", taskPath, a.token, { revision: 2, status: "todo" })).data.revision, 2);
+  h.failJournal();
+  const failed = await h.req("PATCH", taskPath, a.token, { revision: 2, status: "doing" });
+  assert.equal(failed.status, 503); assert.equal(failed.data.code, "KANBAN_UNAVAILABLE");
+  const board = (await h.req("GET", a.path, a.token)).data.board;
+  assert.equal(board.revision, 2); assert.deepEqual(board.tasks, [task]); assert.equal(h.collections.kanbanTaskEvents.size, 1);
+});
+
+test("anonymous intake applies origin, size, field, and shared rate limits", async () => {
+  const h = harness(), body = { teamName: "A", ownerName: "B" };
+  assert.equal((await h.req("POST", base, null, body, { origin: "https://other.test" })).status, 403);
+  assert.equal((await h.req("POST", base, null, body, { "sec-fetch-site": "cross-site" })).status, 403);
+  assert.equal((await h.req("POST", base, null, body, { "content-type": "text/plain" })).status, 415);
+  assert.equal((await h.req("POST", base, null, { ...body, teamName: "x".repeat(16400) })).status, 413);
+  assert.equal((await h.req("POST", base, null, { ...body, ownerName: "" })).status, 400);
+  for (let i = 0; i < 10; i++) assert.equal((await h.req("POST", base, null, body)).status, 201);
+  assert.equal((await h.req("POST", base, null, body)).status, 429);
+  assert.equal(h.collections.kanbanBoards.size, 10);
+});

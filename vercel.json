@@ -10,6 +10,14 @@
   },
   "headers": [
     {
+      "source": "/kanban/:path*",
+      "headers": [
+        { "key": "Cache-Control", "value": "private, no-store" },
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" }
+      ]
+    },
+    {
       "source": "/love-letter/:path*",
       "headers": [
         { "key": "Cache-Control", "value": "private, no-store" },
@@ -37,6 +45,10 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/api/kanban/:path*",
+      "destination": "/api/platform?_platform_path=kanban/:path*"
+    },
     {
       "source": "/api/admin/birthday-records",
       "destination": "/api/platform?_platform_path=admin/birthday-records"

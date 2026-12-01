@@ -98,7 +98,7 @@ export function HomePage({ navigate, openTheme, themeIcon, downloadLatest }) {
         </section>
 
         <section className="home-workflows section-shell">
-          <div className="section-heading"><span>WORKFLOW LIBRARY</span><h2>成熟能力，打开就能用</h2><p>每个工作流都是经过整理的功能入口。威客已经上架：发布任务、接单赚钱、跟踪交付都从同一个工作流进入。</p></div>
+          <div className="section-heading"><span>WORKFLOW LIBRARY</span><h2>成熟能力，打开就能用</h2><p>用敏捷看板和团队跟进任务，用生日墙收集祝福，也可以到威客发布需求、跟踪交付。</p></div>
           <div className="public-workflow-grid">{workflows.slice(0, 3).map((workflow) => <WorkflowCard key={workflow.id} workflow={workflow} navigate={navigate} />)}</div>
           <button className="text-link" type="button" onClick={() => navigate("/workflows")}>查看全部工作流 <ArrowRight size={18} /></button>
         </section>

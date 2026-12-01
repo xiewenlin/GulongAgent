@@ -1,0 +1,370 @@
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  ArrowClockwise, CalendarBlank, CaretDown, Check, CheckCircle, CircleNotch, Clock,
+  Copy, DotsSixVertical, Feather, Tray, Palette, Plus, SquaresFour, User, Users, X,
+} from "@phosphor-icons/react";
+import QRCode from "qrcode";
+import "./kanban.css";
+
+const LANES = [
+  { id: "todo", name: "待处理", icon: Tray },
+  { id: "doing", name: "进行中", icon: CircleNotch },
+  { id: "done", name: "已完成", icon: CheckCircle },
+];
+const DEFAULT_THEME = { accent: "#ad4f2b", ink: "#382414", fontSize: 16 };
+const PREFIX = "gulong:kanban:v1:";
+const ID = /^[A-Za-z0-9_-]{1,128}$/;
+const TOKEN = /^kb_[A-Za-z0-9_-]{43}$/;
+const enc = encodeURIComponent;
+const base = id => "/api/kanban/boards/" + enc(id);
+const memberName = (board, task) => task.assigneeName || board?.members.find(m => m.id === task.assigneeId)?.name || "未指派";
+const laneName = status => LANES.find(l => l.id === status)?.name || "未知状态";
+const shortDate = date => date ? date.slice(5, 7) + "月" + date.slice(8, 10) + "日" : "未设日期";
+const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date());
+const displayDay = () => {
+  const date = today();
+  const weekday = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", weekday: "short" }).format(new Date());
+  return date.slice(0, 4) + "年" + date.slice(5, 7) + "月" + date.slice(8) + "日（" + weekday + "）";
+};
+function read(key, session = false) {
+  try { return window[session ? "sessionStorage" : "localStorage"].getItem(PREFIX + key); }
+  catch { return null; }
+}
+function keep(key, value, session = false) {
+  try {
+    const storage = window[session ? "sessionStorage" : "localStorage"];
+    storage.setItem(PREFIX + key, value);
+    return storage.getItem(PREFIX + key) === value;
+  } catch { return false; }
+}
+function removePending(id) {
+  try { window.sessionStorage.removeItem(PREFIX + id + ":pending"); } catch { /* storage may be disabled */ }
+}
+function startSession() {
+  const path = window.location.pathname.match(/^\/kanban(?:\/([A-Za-z0-9_-]+))?\/?$/);
+  const explicit = path?.[1];
+  const id = explicit || (path && read("last"));
+  if (!id || !ID.test(id)) return { id: "", token: "", pending: "" };
+  const fromHash = explicit && new URLSearchParams(window.location.hash.slice(1)).get("invite");
+  const pending = TOKEN.test(fromHash || "") ? fromHash : read(id + ":pending", true) || "";
+  const token = [read(id + ":owner"), pending, read(id + ":member")].find(t => TOKEN.test(t || "")) || "";
+  return { id, token, pending: TOKEN.test(pending) ? pending : "" };
+}
+function cleanLocation(id) {
+  window.history.replaceState(window.history.state, "", "/kanban/" + enc(id));
+}
+function describe(error) {
+  if (error.detail) return error.detail;
+  if (error.status === 409) return "看板已有人更新，本次未保存。请查看最新内容后重新提交。";
+  if (error.status === 401 || error.status === 403) return "当前身份无权执行此操作，请检查你的成员邀请。";
+  if (error.status === 404) return "未找到这条记录，请刷新看板。";
+  if (error.status === 429) return "操作过于频繁，请稍后再试。";
+  if (error.status === 400 || error.status === 422) return "提交内容无效，请检查名称、日期和字段长度。";
+  if (error.status === 413) return "看板容量已满或内容过长，请缩短后再试。";
+  return "未能连接看板，请检查网络后重试。";
+}
+function onAccent(hex) {
+  const rgb = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(hex);
+  if (!rgb) return "#fff";
+  const linear = rgb.slice(1).map(n => parseInt(n, 16) / 255).map(n => n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4);
+  return .2126 * linear[0] + .7152 * linear[1] + .0722 * linear[2] > .179 ? "#15100b" : "#fff";
+}
+async function request(url, token, { method = "GET", data, signal } = {}) {
+  const response = await fetch(url, {
+    method, signal, cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+    headers: { ...(token ? { Authorization: "Bearer " + token } : {}), ...(data ? { "Content-Type": "application/json" } : {}) },
+    ...(data ? { body: JSON.stringify(data) } : {}),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    const detail = typeof body.message === "string" && /[\u3400-\u9fff]/.test(body.message) ? body.message.slice(0, 200) : "";
+    throw Object.assign(new Error("Kanban request failed"), { status: response.status, code: body.code, detail });
+  }
+  return response.json();
+}
+function Modal({ title, children, onClose, busy }) {
+  const ref = useRef(null);
+  const label = useId();
+  useEffect(() => {
+    const el = ref.current;
+    if (!el.open) el.showModal();
+    return () => { if (el.open) el.close(); };
+  }, []);
+  return <dialog ref={ref} className="kb-modal" aria-labelledby={label} onCancel={e => { e.preventDefault(); if (!busy) onClose(); }}>
+    <div className="kb-modal-head"><h2 id={label}>{title}</h2><button type="button" className="kb-icon" aria-label="关闭窗口" onClick={onClose} disabled={busy}><X /></button></div>
+    {children}
+  </dialog>;
+}
+function TaskDetails({ board, task, readonly, onEdit }) {
+  return <>
+    <p className="kb-eyebrow">{readonly ? "历史快照 · 只读" : "任务手记"}</p>
+    <h3 className="kb-detail-title">{task.title}</h3>
+    <dl className="kb-details">
+      <div><dt>负责人</dt><dd>{memberName(board, task)}</dd></div>
+      <div><dt>截止日期</dt><dd>{task.dueDate || "未设置"}</dd></div>
+      <div><dt>状态</dt><dd>{laneName(task.status)}</dd></div>
+    </dl>
+    <h4 className="kb-subhead">任务描述</h4>
+    <p className="kb-description">{task.description || "尚未填写描述。"}</p>
+    {!readonly && <div className="kb-actions"><button type="button" className="kb-primary" onClick={onEdit}>编辑任务</button></div>}
+  </>;
+}
+function TaskEditor({ board, task, status, assignee, revision, onSave, busy, conflict }) {
+  const [draft, setDraft] = useState(() => ({
+    title: task?.title || "", description: task?.description || "", status: task?.status || status || "todo",
+    assigneeId: task?.assigneeId || assignee || "", dueDate: task?.dueDate || "",
+  }));
+  const change = e => setDraft({ ...draft, [e.target.name]: e.target.value });
+  const [accepted, setAccepted] = useState(null);
+  const liveTask = task && board.tasks.find(t => t.id === task.id);
+  return <form className="kb-form" onSubmit={e => {
+    e.preventDefault();
+    const fields = { ...draft, title: draft.title.trim() };
+    if (!fields.title) return;
+    const changed = task ? Object.fromEntries(Object.entries(fields).filter(([k,v]) => v !== (task[k] || ""))) : fields;
+    onSave(changed, accepted ?? revision);
+  }}>
+    <label>任务名称<input name="title" autoFocus required maxLength={120} value={draft.title} onChange={change} placeholder="给任务起个名字" /></label>
+    <label>任务描述<textarea name="description" rows={5} maxLength={2000} value={draft.description} onChange={change} placeholder="记录目标、交付内容或协作备注…" /></label>
+    <div className="kb-fields"><label>负责人<select name="assigneeId" value={draft.assigneeId} onChange={change}><option value="">未指派</option>{board.members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+      <label>截止日期<input type="date" name="dueDate" value={draft.dueDate} onChange={change} /></label>
+      <label>状态<select name="status" value={draft.status} onChange={change}>{LANES.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</select></label></div>
+    {conflict && <div className="kb-reconcile">{liveTask && <details><summary>对照服务器最新任务</summary><TaskDetails board={board} task={liveTask} readonly /></details>}
+      <label><input type="checkbox" checked={accepted === board.revision} onChange={e => setAccepted(e.target.checked ? board.revision : null)} /> 我已检查更新，以当前草稿继续</label></div>}
+    <div className="kb-actions"><button className="kb-primary" disabled={busy || !draft.title.trim() || (conflict && accepted !== board.revision)}>{busy ? "正在保存…" : "保存任务"}</button></div>
+  </form>;
+}
+function CreateTeam({ submit, busy }) {
+  const [team, setTeam] = useState("");
+  const [name, setName] = useState("");
+  return <form className="kb-form" onSubmit={e => { e.preventDefault(); if (team.trim() && name.trim()) submit({ teamName: team.trim(), ownerName: name.trim() }); }}>
+    <p className="kb-hint">无需注册。团队创建后，这个浏览器将保留你的管理身份，请勿清除站点数据。</p>
+    <label>团队名称<input required maxLength={60} autoFocus value={team} onChange={e => setTeam(e.target.value)} placeholder="例如：十二月设计迭代" /></label>
+    <label>你的名字<input required maxLength={40} value={name} onChange={e => setName(e.target.value)} placeholder="团队成员如何称呼你？" /></label>
+    <div className="kb-actions"><button className="kb-primary" disabled={busy || !team.trim() || !name.trim()}>{busy ? "正在创建…" : "创建团队"}</button></div>
+  </form>;
+}
+function TeamPanel({ board, invite, add, busy }) {
+  const [name, setName] = useState("");
+  const [qr, setQr] = useState("");
+  const [copy, setCopy] = useState("");
+  useEffect(() => {
+    let live = true; setQr(""); setCopy("");
+    if (invite) QRCode.toDataURL(invite.link, { width: 224, margin: 4, errorCorrectionLevel: "M" })
+      .then(uri => { if (live) setQr(uri); }).catch(() => { if (live) setCopy("二维码不可用，请复制邀请链接。"); });
+    return () => { live = false; };
+  }, [invite]);
+  return <>
+    <ul className="kb-roster">{board.members.map(m => <li key={m.id}><User /><span>{m.name}</span>{m.id === board.self.id && <small>我 · {board.self.role === "owner" ? "创建者" : "成员"}</small>}</li>)}</ul>
+    {board.self.role === "owner" ? <form className="kb-form" onSubmit={async e => { e.preventDefault(); if (name.trim() && await add(name.trim())) setName(""); }}>
+      <label>邀请新成员<input required value={name} maxLength={40} placeholder="输入成员姓名" onChange={e => setName(e.target.value)} /></label>
+      <button className="kb-secondary" disabled={busy || !name.trim()}><Plus /> 生成专属邀请</button>
+    </form> : <p className="kb-hint">只有团队创建者可以添加成员。</p>}
+    {invite && <section className="kb-invite"><h3>{invite.name}的专属邀请</h3>
+      <p>仅发送给本人。持有此链接即可使用该成员身份；请在关闭本窗口前保存。</p>
+      {qr && <img width="168" height="168" src={qr} alt="成员专属邀请二维码" />}
+      <label>邀请链接<input type="text" readOnly value={invite.link} onFocus={e => e.target.select()} /></label>
+      <button className="kb-secondary" type="button" onClick={async () => {
+        try { await navigator.clipboard.writeText(invite.link); setCopy("邀请链接已复制。"); }
+        catch { setCopy("无法自动复制，请选中上方链接并手动复制。"); }
+      }}><Copy /> 复制链接</button><p role="status">{copy}</p>
+    </section>}
+  </>;
+}
+function ThemePanel({ theme, owner, busy, save }) {
+  const [draft, setDraft] = useState(() => ({ ...DEFAULT_THEME, ...theme }));
+  return <form className="kb-form" onSubmit={e => { e.preventDefault(); save(draft); }}>
+    <p className="kb-hint">调整全员共享的纸面配色与字号。{!owner && "仅团队创建者可修改。"}</p>
+    <fieldset disabled={!owner || busy}><div className="kb-fields">
+      <label>强调色<input type="color" value={draft.accent} onChange={e => setDraft({ ...draft, accent: e.target.value })} /></label>
+      <label>文字色<input type="color" value={draft.ink} onChange={e => setDraft({ ...draft, ink: e.target.value })} /></label>
+      <label>基准字号<select value={draft.fontSize} onChange={e => setDraft({ ...draft, fontSize: Number(e.target.value) })}>{Array.from({ length: 13 }, (_, i) => i + 12).map(n => <option key={n} value={n}>{n} px</option>)}</select></label>
+    </div></fieldset>
+    <p className="kb-theme-sample" style={{ color: draft.ink, borderColor: draft.accent, fontSize: draft.fontSize }}>看板手记 · 今天的进展</p>
+    {owner && <div className="kb-actions"><button className="kb-primary" disabled={busy}>保存外观</button></div>}
+  </form>;
+}
+function HistoryPanel({ session, board, filter, update, openTask }) {
+  const [result, setResult] = useState(null);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    const ctrl = new AbortController(); setResult(null);
+    if (!filter.date) return () => ctrl.abort();
+    const timer = window.setTimeout(async () => {
+      try {
+        const qs = new URLSearchParams({ date: filter.date, member: filter.member.trim() });
+        const data = await request(base(session.id) + "/history?" + qs, session.token, { signal: ctrl.signal });
+        if (!ctrl.signal.aborted) setResult({ tasks: data.tasks });
+      } catch (e) { if (!ctrl.signal.aborted) setResult({ error: describe(e) }); }
+    }, 200);
+    return () => { window.clearTimeout(timer); ctrl.abort(); };
+  }, [session.id, session.token, filter.date, filter.member, attempt, board.revision]);
+  return <>
+    <p className="kb-hint">按北京时间回看所选日期结束时的任务。</p>
+    <div className="kb-form kb-fields"><label>查询日期<input type="date" value={filter.date} max={today()} onChange={e => update({ ...filter, date: e.target.value })} /></label>
+      <label>成员姓名<input value={filter.member} maxLength={40} onChange={e => update({ ...filter, member: e.target.value })} placeholder="全部成员" /></label></div>
+    {result?.error ? <p role="alert">{result.error} <button className="kb-link" onClick={() => retry(v => v + 1)}>重试</button></p> :
+      !result ? <p className="kb-hint" role="status">{filter.date ? "正在查阅记录…" : "请选择日期。"}</p> :
+      !result.tasks.length ? <p className="kb-hint" role="status">这一天没有符合条件的任务。</p> :
+      <ul className="kb-history">{result.tasks.map(t => <li key={t.id}><button type="button" onClick={() => openTask(t)}><b>{t.title}</b><small>{memberName(board, t)} · {laneName(t.status)}</small></button></li>)}</ul>}
+  </>;
+}
+export default function KanbanPage() {
+  const [session, setSession] = useState(startSession);
+  const [board, setBoard] = useState(null);
+  const [selected, select] = useState("");
+  const [modal, setModal] = useState(null);
+  const [invite, setInvite] = useState(null);
+  const [notice, setNotice] = useState("");
+  const [connection, setConnection] = useState("");
+  const [warning, setWarning] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const [drop, setDrop] = useState("");
+  const [historyFilter, setHistoryFilter] = useState(() => ({ date: today(), member: "" }));
+  const [attempt, retry] = useState(0);
+  const drag = useRef(null), saving = useRef(false);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const commitBoard = useCallback(next => {
+    setBoard(prev => prev?.id === next.id && prev.revision > next.revision ? prev : next);
+  }, []);
+  const refresh = useCallback(async (s, signal) => {
+    const data = await request(base(s.id), s.token, { signal });
+    if (signal?.aborted || sessionRef.current !== s) return null;
+    commitBoard(data.board); setConnection(""); return data.board;
+  }, [commitBoard]);
+  useEffect(() => {
+    if (!session.id || !session.token) return;
+    const ctrl = new AbortController();
+    if (session.pending && window.location.hash && keep(session.id + ":pending", session.pending, true)) cleanLocation(session.id);
+    let inFlight = false;
+    const poll = async () => {
+      if (inFlight || ctrl.signal.aborted) return;
+      inFlight = true;
+      try {
+        const latest = await refresh(session, ctrl.signal);
+        if (!latest) return;
+        const saved = keep(session.id + ":" + latest.self.role, session.token);
+        keep("last", session.id);
+        if (saved) { removePending(session.id); if (window.location.hash || window.location.pathname === "/kanban") cleanLocation(session.id); }
+        else setWarning("浏览器未允许保存身份。请保留此页面与个人邀请链接。");
+      } catch (e) {
+        if (ctrl.signal.aborted) return;
+        if ([401,403,404].includes(e.status) && session.pending && session.pending !== session.token) {
+          setSession({ ...session, token: session.pending }); setBoard(null);
+        } else {
+          if ([401,403,404].includes(e.status)) setBoard(null);
+          setConnection(describe(e));
+        }
+      } finally { inFlight = false; }
+    };
+    void poll();
+    const visible = () => { if (!document.hidden) void poll(); };
+    const timer = window.setInterval(visible, 10000);
+    document.addEventListener("visibilitychange", visible);
+    return () => { ctrl.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", visible); };
+  }, [session, refresh, attempt]);
+  const open = next => { setModal(next); setNotice(""); setConflict(false); setInvite(null); };
+  const close = () => open(null);
+  const createTeam = () => open({ type: "create" });
+  const access = action => { if (board) action(); else if (!session.id) createTeam(); else setNotice("需要此团队的有效成员身份，请使用创建者发送的专属邀请。"); };
+  const perform = async fn => {
+    if (saving.current) return false;
+    saving.current = true; setBusy(true); setNotice("");
+    try { await fn(); return true; }
+    catch (e) {
+      setNotice(describe(e));
+      if (e.status === 409 && e.code === "REVISION_CONFLICT") {
+        setConflict(true);
+        try { await refresh(session); } catch { setConnection("无法载入最新看板，请刷新后重试。"); }
+      }
+      return false;
+    } finally { saving.current = false; setBusy(false); }
+  };
+  const write = (path, method, fields, revision, success) => perform(async () => {
+    const result = await request(base(session.id) + path, session.token, { method, data: { ...fields, revision } });
+    success?.(result);
+    try { await refresh(session); } catch { setConnection("操作已保存，但刷新失败。请重试同步。"); }
+  });
+  const makeTeam = fields => perform(async () => {
+    // Do not create an unrecoverable anonymous owner if persistence is unavailable.
+    if (!keep("storage-check", "ok")) { setNotice("请先允许本站点保存浏览器数据，再创建团队。"); return; }
+    const res = await request("/api/kanban/boards", "", { method: "POST", data: fields });
+    if (!ID.test(res.boardId) || !TOKEN.test(res.token)) throw new Error("Invalid board response");
+    if (!keep(res.boardId + ":owner", res.token)) setWarning("团队已创建，但身份未能永久保存。请保持本页打开。");
+    keep("last", res.boardId); cleanLocation(res.boardId);
+    setBoard(null); select(""); setConnection(""); setSession({ id: res.boardId, token: res.token, pending: "" }); close();
+  });
+  const move = (task, status, revision = board?.revision) => {
+    if (!task || !board || status === task.status) return;
+    void write("/tasks/" + enc(task.id), "PATCH", { status }, revision);
+  };
+  const forMember = selected && board?.members.find(m => m.id === selected);
+  const tasks = (board?.tasks || []).filter(t => !forMember || t.assigneeId === selected);
+  const liveDetail = modal?.type === "detail" && board?.tasks.find(t => t.id === modal.id);
+  const theme = { ...DEFAULT_THEME, ...board?.theme };
+  const cssVars = { "--kb-accent": theme.accent, "--kb-on-accent": onAccent(theme.accent), "--kb-ink": theme.ink, "--kb-scale": (Number(theme.fontSize) || 16) / 16 };
+  const alert = notice && <p className="kb-alert" role="alert">{notice}</p>;
+  const loading = session.token && !board && !connection;
+  const openEditor = status => access(() => open({ type: "editor", status, revision: board.revision }));
+  return <div className="kb-page" style={cssVars}>
+    <header className="kb-header">
+      <nav className="kb-crumb" aria-label="面包屑"><a className="kb-brand" href="/" referrerPolicy="no-referrer"><Feather />古龙</a>
+        <i>/</i><a href="/workflows" referrerPolicy="no-referrer">工作流</a><i>/</i><span aria-current="page">敏捷看板</span></nav>
+      <nav className="kb-tools" aria-label="看板工具">
+        <button type="button" onClick={() => access(() => open({ type: "theme", revision: board.revision }))}><Palette /><span>外观</span><CaretDown className="kb-caret" /></button>
+        <button type="button" onClick={() => access(() => open({ type: "team" }))}><Users /><span>团队管理</span></button>
+        <button type="button" onClick={() => access(() => open({ type: "history" }))}><Clock /><span>历史记录</span></button>
+      </nav>
+    </header>
+    <div className="kb-body"><aside className="kb-sidebar" aria-label="成员筛选"><div className="kb-side-inner">
+      <button type="button" className={"kb-filter kb-all" + (!forMember ? " is-active" : "")} onClick={() => select("")} aria-pressed={!forMember}><SquaresFour />全员看板</button>
+      <h2>团队成员</h2><div className="kb-member-list">{(board?.members || []).map(m => <button type="button" key={m.id} onClick={() => select(m.id)} aria-pressed={m.id === selected}
+        className={"kb-filter" + (m.id === selected ? " is-active" : "")}><User /><span>{m.name}</span></button>)}</div>
+      {!board && <p className="kb-side-empty">{loading ? "正在载入…" : "尚未加入团队"}</p>}
+    </div></aside>
+    <main className="kb-main"><div className="kb-heading"><div><h1>{forMember ? forMember.name + "的看板" : "全员看板"}</h1>
+      <div className="kb-context"><span><Users />{board?.teamName || (loading ? "载入团队中" : "团队工作台")}</span><span><CalendarBlank /><time dateTime={today()}>{displayDay()}</time></span></div></div>
+      <button type="button" className="kb-primary kb-new" disabled={!!loading || busy} onClick={() => board ? openEditor("todo") : createTeam()}><Plus />{board ? "新建任务" : "创建团队"}</button>
+    </div>
+    {connection && <div className="kb-banner" role="status">{connection} <button type="button" className="kb-link" onClick={() => retry(v => v + 1)}><ArrowClockwise /> 重试</button></div>}
+    {warning && <div className="kb-banner" role="status">{warning}</div>}{!modal && alert}
+    {!board && !loading && !connection && <div className="kb-banner">{session.id ? "此设备尚未加入这个团队。请使用创建者发给你的专属邀请链接。" : "创建团队，或打开团队发来的专属邀请，即可开始协作。"}</div>}
+    <section className="kb-lanes" aria-label="任务看板">{LANES.map(({ id, name, icon: Icon }) => {
+      const list = tasks.filter(t => t.status === id);
+      return <section key={id} aria-label={name} className={"kb-lane kb-" + id + (drop === id ? " kb-drop" : "")}
+        onDragOver={e => { if (drag.current && !busy) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDrop(id); } }}
+        onDrop={e => { if (!drag.current) return; e.preventDefault(); const d = drag.current; drag.current = null; setDrop(""); move(board?.tasks.find(t => t.id === d.id), id, d.revision); }}>
+        <div className="kb-lane-head"><Icon /><h2>{name}</h2><span aria-label={list.length + " 个任务"}>{list.length}</span></div>
+        <div className="kb-stack">{list.map(task => <article key={task.id} className="kb-card" draggable={!busy}
+          onDragStart={e => { drag.current = { id: task.id, revision: board.revision }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", task.id); }}
+          onDragEnd={() => { drag.current = null; setDrop(""); }}>
+          <div className="kb-card-top"><button className={"kb-check" + (id === "done" ? " checked" : "")} disabled={busy} aria-label={(id === "done" ? "恢复为待处理：" : "标为已完成：") + task.title}
+            onClick={() => move(task, id === "done" ? "todo" : "done")}>{id === "done" && <Check weight="bold" />}</button>
+            <button type="button" className="kb-title" onClick={() => open({ type: "detail", id: task.id })}>{task.title}</button></div>
+          <div className="kb-card-meta"><span><User />{memberName(board, task)}</span><span><CalendarBlank />{shortDate(task.dueDate)}</span></div>
+          <DotsSixVertical className="kb-grip" aria-hidden="true" weight="bold" />
+        </article>)}
+        {!list.length && <p className="kb-empty">{loading ? "正在整理任务…" : board ? "暂无" + name + "任务" : "暂无任务"}</p>}</div>
+      </section>;
+    })}</section></main></div>
+    {modal && <Modal key={modal.type} busy={busy} title={{create:"创建团队",team:"团队管理",theme:"看板外观",history:"历史记录",historical:"历史任务详情",detail:"任务详情",editor:modal.task ? "编辑任务" : "新建任务"}[modal.type]}
+      onClose={() => modal.type === "historical" ? open({ type: "history" }) : close()}>
+      {alert}{connection && <p role="status" className="kb-hint">{connection}</p>}
+      {modal.type === "create" && <CreateTeam busy={busy} submit={makeTeam} />}
+      {board && <>
+        {modal.type === "detail" && (liveDetail ? <TaskDetails board={board} task={liveDetail} onEdit={() => open({ type:"editor", task: liveDetail, revision: board.revision })} /> : <p>任务已不存在。</p>)}
+        {modal.type === "editor" && <TaskEditor board={board} task={modal.task} status={modal.status} assignee={modal.task ? "" : selected} revision={modal.revision} conflict={conflict} busy={busy}
+          onSave={(fields, revision) => Object.keys(fields).length ? write(modal.task ? "/tasks/" + enc(modal.task.id) : "/tasks", modal.task ? "PATCH" : "POST", fields, revision, close) : close()} />}
+        {modal.type === "team" && <TeamPanel board={board} busy={busy} invite={invite} add={name => write("/members", "POST", { name }, board.revision, res => {
+          setInvite({ name: res.member.name, link: window.location.origin + "/kanban/" + enc(board.id) + "#invite=" + enc(res.token) });
+        })} />}
+        {modal.type === "theme" && <ThemePanel key={conflict ? board.revision : "draft"} theme={board.theme} owner={board.self.role === "owner"} busy={busy}
+          save={newTheme => write("/theme", "PATCH", { theme: newTheme }, conflict ? board.revision : modal.revision, close)} />}
+        {modal.type === "history" && <HistoryPanel session={session} board={board} filter={historyFilter} update={setHistoryFilter} openTask={task => open({ type:"historical", task })} />}
+        {modal.type === "historical" && <><TaskDetails board={board} task={modal.task} readonly /><div className="kb-actions"><button type="button" className="kb-secondary" onClick={() => open({ type:"history" })}>返回历史记录</button></div></>}
+      </>}
+    </Modal>}
+  </div>;
+}
