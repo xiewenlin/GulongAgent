@@ -113,7 +113,8 @@
 .kbr-chart-lines i { display: block; height: 1px; background: color-mix(in srgb, var(--kb-ink) 12%, transparent); }
 .kbr-trend-bars { position: relative; height: 100%; display: grid; gap: min(1.1%, 4px); }
 .kbr-trend-column {
-  align-self: stretch; display: flex; flex-direction: column-reverse; min-width: 0;
+  align-self: stretch; justify-self: center; display: flex; flex-direction: column-reverse;
+  width: 100%; min-width: 0; max-width: 52px;
   border-radius: 2px 2px 0 0; overflow: hidden;
 }
 .kbr-trend-column i { flex: none; }
