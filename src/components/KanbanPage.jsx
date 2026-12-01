@@ -8,8 +8,8 @@ import { KANBAN_PRESETS } from "../../shared/kanban-appearances.mjs";
 import "./kanban.css";
 
 const LANES = [
-  { id: "todo", name: "待处理", icon: Tray, next: "doing", action: "进行中", batch: "批量转进行中" },
-  { id: "doing", name: "进行中", icon: CircleNotch, next: "done", action: "已完成", batch: "批量完成" },
+  { id: "todo", name: "待处理", icon: Tray, next: "doing", action: "开始", batch: "批量开始" },
+  { id: "doing", name: "进行中", icon: CircleNotch, next: "done", action: "完成", batch: "批量完成" },
   { id: "done", name: "已完成", icon: CheckCircle, next: "todo", batch: "批量移回待处理" },
 ];
 const DEFAULT_THEME = KANBAN_PRESETS[0];
@@ -21,6 +21,7 @@ const enc = encodeURIComponent;
 const base = id => "/api/kanban/boards/" + enc(id);
 const memberName = (board, task) => task.assigneeName || board?.members.find(m => m.id === task.assigneeId)?.name || "未指派";
 const laneName = status => LANES.find(l => l.id === status)?.name || "未知状态";
+const taskProgress = task => task?.progress ?? (task?.status === "done" ? 100 : 0);
 const shortDate = date => date ? date.slice(5, 7) + "月" + date.slice(8, 10) + "日" : "未设日期";
 const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date());
 const displayDay = () => {
@@ -118,6 +119,7 @@ function TaskDetails({ board, task, readonly, onEdit }) {
       <div><dt>负责人</dt><dd>{memberName(board, task)}</dd></div>
       <div><dt>截止日期</dt><dd>{task.dueDate || "未设置"}</dd></div>
       <div><dt>状态</dt><dd>{laneName(task.status)}</dd></div>
+      <div><dt>任务进度</dt><dd>{taskProgress(task)}%</dd></div>
     </dl>
     <h4 className="kb-subhead">任务描述</h4>
     <p className="kb-description">{task.description || "尚未填写描述。"}</p>
@@ -130,13 +132,21 @@ function TaskEditor({ board, task, status, assignee, revision, onSave, busy, con
     assigneeId: task?.assigneeId || assignee || "", dueDate: task?.dueDate || "",
   }));
   const change = e => setDraft({ ...draft, [e.target.name]: e.target.value });
+  const [progressInput, setProgressInput] = useState(null);
+  const suggestedProgress = draft.status === task?.status ? taskProgress(task)
+    : draft.status === "done" ? 100 : task?.status === "done" ? 0 : taskProgress(task);
+  const progressValue = progressInput ?? String(suggestedProgress);
+  const progressNumber = Number(progressValue);
+  const progressValid = progressValue !== "" && Number.isInteger(progressNumber) && progressNumber >= 0 && progressNumber <= 100;
   const [accepted, setAccepted] = useState(null);
   const liveTask = task && board.tasks.find(t => t.id === task.id);
   return <form className="kb-form" onSubmit={e => {
     e.preventDefault();
     const fields = { ...draft, title: draft.title.trim() };
-    if (!fields.title) return;
-    const changed = task ? Object.fromEntries(Object.entries(fields).filter(([k,v]) => v !== (task[k] || ""))) : fields;
+    if (!fields.title || !progressValid) return;
+    if (progressInput !== null) fields.progress = progressNumber;
+    const changed = task ? Object.fromEntries(Object.entries(fields).filter(([k,v]) =>
+      k === "progress" ? v !== taskProgress(task) || draft.status !== task.status : v !== (task[k] || ""))) : fields;
     onSave(changed, accepted ?? revision);
   }}>
     <label>任务名称<input name="title" autoFocus required maxLength={120} value={draft.title} onChange={change} placeholder="给任务起个名字" /></label>
@@ -144,9 +154,19 @@ function TaskEditor({ board, task, status, assignee, revision, onSave, busy, con
     <div className="kb-fields"><label>负责人<select name="assigneeId" value={draft.assigneeId} onChange={change}><option value="">未指派</option>{board.members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
       <label>截止日期<input type="date" name="dueDate" value={draft.dueDate} onChange={change} /></label>
       <label>状态<select name="status" value={draft.status} onChange={change}>{LANES.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</select></label></div>
+    <div className="kb-progress-editor">
+      <label>完成百分比（%）<input type="number" min="0" max="100" step="1" required inputMode="numeric"
+        value={progressValue} onChange={e => setProgressInput(e.target.value)} /></label>
+      <div className="kb-progress-track">
+        <input type="range" min="0" max="100" step="1" aria-label="拖动设置完成百分比"
+          value={progressValid ? progressNumber : suggestedProgress} onChange={e => setProgressInput(e.target.value)} />
+        <div aria-hidden="true"><span>0%</span><span>100%</span></div>
+      </div>
+    </div>
+    {!progressValid && <p className="kb-hint" role="status">请输入 0–100 的整数。</p>}
     {conflict && <div className="kb-reconcile">{liveTask && <details><summary>对照服务器最新任务</summary><TaskDetails board={board} task={liveTask} readonly /></details>}
       <label><input type="checkbox" checked={accepted === board.revision} onChange={e => setAccepted(e.target.checked ? board.revision : null)} /> 我已检查更新，以当前草稿继续</label></div>}
-    <div className="kb-actions"><button className="kb-primary" disabled={busy || !draft.title.trim() || (conflict && accepted !== board.revision)}>{busy ? "正在保存…" : "保存任务"}</button></div>
+    <div className="kb-actions"><button className="kb-primary" disabled={busy || !draft.title.trim() || !progressValid || (conflict && accepted !== board.revision)}>{busy ? "正在保存…" : "保存任务"}</button></div>
   </form>;
 }
 function CreateTeam({ submit, busy }) {
@@ -448,9 +468,10 @@ export default function KanbanPage() {
           <div className="kb-card-top"><input className="kb-task-check" type="checkbox" disabled={busy} aria-label={"选中任务：" + task.title}
             checked={checked[task.id] === id} onChange={e => toggleTasks([task], e.target.checked)} />
             <button type="button" className="kb-title" onClick={() => open({ type: "detail", id: task.id })}>{task.title}</button>
-            {action && <button type="button" className="kb-card-action" disabled={busy} onClick={() => move(task, next)}>{action}</button>}
+            <span className="kb-progress-value" aria-label={"任务进度 " + taskProgress(task) + "%"}>{taskProgress(task)}%</span>
           </div>
-          <div className="kb-card-meta"><span><User />{memberName(board, task)}</span><span><CalendarBlank />{shortDate(task.dueDate)}</span></div>
+          <div className="kb-card-meta"><span><User />{memberName(board, task)}</span><span><CalendarBlank />{shortDate(task.dueDate)}</span>
+            {action && <button type="button" className="kb-card-action" disabled={busy} onClick={() => move(task, next)}>{action}</button>}</div>
           <DotsSixVertical className="kb-grip" aria-hidden="true" weight="bold" />
         </article>)}
         {!list.length && <p className="kb-empty">{loading ? "正在整理任务…" : board ? "暂无" + name + "任务" : "暂无任务"}</p>}</div>

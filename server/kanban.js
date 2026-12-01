@@ -18,6 +18,9 @@ function fail(code, message, status) { throw new BoardError(code, message, statu
 function notFound() { fail("BOARD_NOT_FOUND", "此看板不存在，或邀请凭据无效", 404); }
 function conflict() { fail("REVISION_CONFLICT", "看板已被其他成员更新，请刷新后重试", 409); }
 const publicMember = ({ id, name }) => ({ id, name });
+const progressOf = (task) => task.progress ?? (task.status === "done" ? 100 : 0);
+const taskWithProgress = (task) => ({ ...task, progress: progressOf(task) });
+const transitionProgress = (task, status) => status === "done" ? 100 : task.status === "done" ? 0 : progressOf(task);
 function newMember(board, name) {
   const key = (s) => s.normalize("NFKC").toLowerCase();
   if (board.members.some((m) => key(m.name) === key(name))) fail("DUPLICATE_MEMBER", "已有同名成员，请换一个显示名", 409);
@@ -29,7 +32,7 @@ function boardView(board, self) {
   const appearance = board.appearances?.[self.id];
   return {
     id: board._id, teamName: board.teamName, revision: board.revision, theme: board.theme,
-    members: board.members.map(publicMember), tasks: board.tasks, self: { id: self.id, role: self.role },
+    members: board.members.map(publicMember), tasks: board.tasks.map(taskWithProgress), self: { id: self.id, role: self.role },
     ...(appearance ? { appearance } : {}),
   };
 }
@@ -54,13 +57,21 @@ function calendarDate(date) {
   return utc;
 }
 function taskChanges(body, board, creating) {
-  fields(body, ["revision", "title", "description", "status", "assigneeId", "dueDate"]);
+  fields(body, ["revision", "title", "description", "status", "assigneeId", "dueDate", "progress"]);
   const result = {};
   if (creating || "title" in body) result.title = text(body.title, 120, "任务标题");
   if (creating || "description" in body) result.description = text(body.description, 2000, "任务详情", true, true);
   if (creating || "status" in body) {
     result.status = "status" in body ? body.status : "todo";
     if (!STATUSES.has(result.status)) fail("INVALID_STATUS", "未知的任务状态");
+  }
+  if ("progress" in body) {
+    if (!Number.isInteger(body.progress) || body.progress < 0 || body.progress > 100) {
+      fail("INVALID_PROGRESS", "任务进度必须是 0–100 的整数");
+    }
+    result.progress = body.progress;
+  } else if (creating) {
+    result.progress = progressOf(result);
   }
   if (creating || "assigneeId" in body) {
     result.assigneeId = body.assigneeId ?? "";
@@ -276,15 +287,20 @@ export function registerKanbanRoutes(app, deps = {}) {
     const ids = new Set(taskIds);
     const matches = board.tasks.filter(task => ids.has(task.id));
     if (matches.length !== ids.size || matches.some(task => task.status !== fromStatus)) conflict();
-    const eventTasks = matches.map(task => ({ ...task, status: NEXT_LANE.get(fromStatus), updatedAt: at.toISOString() }));
+    const status = NEXT_LANE.get(fromStatus);
+    const eventTasks = matches.map(task => ({ ...task, status, progress: transitionProgress(task, status), updatedAt: at.toISOString() }));
     const changed = new Map(eventTasks.map(task => [task.id, task]));
     return { set: { tasks: board.tasks.map(task => changed.get(task.id) || task) },
-      response: { count: eventTasks.length, status: NEXT_LANE.get(fromStatus) }, eventTasks };
+      response: { count: eventTasks.length, status }, eventTasks };
   }));
   route("patch", "/:id/tasks/:taskId", (c) => mutation(c, { event: true }, (body, board, at) => {
-    const prior = board.tasks.find((t) => t.id === c.req.param("taskId"));
-    if (!prior) fail("TASK_NOT_FOUND", "此看板中没有找到任务", 404);
+    const stored = board.tasks.find((t) => t.id === c.req.param("taskId"));
+    if (!stored) fail("TASK_NOT_FOUND", "此看板中没有找到任务", 404);
+    const prior = taskWithProgress(stored);
     const changes = taskChanges(body, board, false);
+    if ("status" in changes && changes.status !== prior.status && !("progress" in changes)) {
+      changes.progress = transitionProgress(prior, changes.status);
+    }
     if (Object.entries(changes).every(([k, v]) => prior[k] === v)) return { response: { task: prior } };
     const task = { ...prior, ...changes, updatedAt: at.toISOString() };
     return { set: { tasks: board.tasks.map((t) => t.id === task.id ? task : t) }, response: { task }, task };
@@ -303,6 +319,6 @@ export function registerKanbanRoutes(app, deps = {}) {
       { $replaceRoot: { newRoot: "$task" } },
       { $sort: { createdAt: 1, id: 1 } },
     ], { maxTimeMS: 8000 }).toArray();
-    return c.json({ date, tasks: keyword ? tasks.filter((t) => t.assigneeName.normalize("NFKC").toLowerCase().includes(keyword)) : tasks });
+    return c.json({ date, tasks: (keyword ? tasks.filter((t) => t.assigneeName.normalize("NFKC").toLowerCase().includes(keyword)) : tasks).map(taskWithProgress) });
   });
 }

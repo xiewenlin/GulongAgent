@@ -118,9 +118,13 @@
 }
 .kb-page :is(.kb-card-action,.kb-lane-action):hover:not(:disabled) { border-color: var(--kb-accent); }
 .kb-page .kb-lane-action { color: var(--kb-on-accent); background: var(--kb-accent); border-color: var(--kb-accent); }
+.kb-progress-value { margin-left: auto; flex: none; align-self: start; padding: .22em .55em; border-radius: 7px;
+  border: 1px solid var(--kb-line); background: var(--kb-cap); color: var(--kb-ink); font-weight: 700; line-height: 1.4;
+  font-size: max(14px, calc(14px * var(--kb-scale))); font-variant-numeric: tabular-nums; }
 .kb-page .kb-title { min-width: 0; padding: 0; font-weight: 700; line-height: 1.48; text-align: left; overflow-wrap: anywhere; }
 .kb-page .kb-title:hover { text-decoration: underline; text-underline-offset: .18em; }
 .kb-card-meta { flex-wrap: wrap; gap: .4em 0; margin-top: .48em; font-size: calc(clamp(14px, 1.35vw, 21px) * var(--kb-scale)); }
+.kb-card-meta .kb-card-action { margin-inline: auto 0; }
 .kb-card-meta span { gap: .45em; }
 .kb-card-meta span + span { margin-left: .9em; padding-left: .9em; }
 .kb-page .kb-grip { position: absolute; top: 49%; right: .55em; width: 1.45em; height: 1.45em; color: #ac9380; transform: translateY(-50%); pointer-events: none; }
@@ -175,6 +179,14 @@
 .kb-theme-swatch { display: flex; align-items: center; justify-content: space-between; padding: .35em .55em; border: 1px solid; border-radius: 5px; font-size: 1.06em; font-weight: bold; }
 .kb-theme-swatch i { width: 1em; height: 1em; border-radius: 50%; }
 .kb-form legend { padding: 0 .3em; font-weight: 650; }
+.kb-progress-editor { display: grid; grid-template-columns: 9em minmax(0, 1fr); align-items: end; gap: .75em; }
+.kb-progress-track { min-width: 0; }
+.kb-form .kb-progress-track input { display: block; width: 100%; padding: 0; margin: 0; min-height: 30px;
+  border: 0; background: transparent; appearance: auto; accent-color: var(--kb-accent); cursor: pointer; }
+.kb-progress-track > div { display: flex; justify-content: space-between; gap: 4px; color: var(--kb-muted); font-size: .86em; }
+@media (max-width: 470px) {
+  .kb-progress-editor { grid-template-columns: minmax(0, 1fr); gap: .3em; }
+}
 .kb-page[data-kb-tinted] {
   --kb-card: color-mix(in srgb, var(--kb-paper) 84%, white);
   --kb-line: color-mix(in srgb, var(--kb-accent) 26%, var(--kb-paper));

@@ -193,5 +193,44 @@ test("lane batches are all-or-nothing and preserve per-task history at each tran
   const { board } = (await h.req("GET", a.path, a.token)).data;
   assert.equal(board.revision, 5);
   assert.deepEqual(board.tasks.map(t => t.status), ["done", "done"]);
+  assert.deepEqual(board.tasks.map(t => t.progress), [100, 100]);
   assert.equal(h.collections.kanbanTaskEvents.size, 7); // 2 creations + 4 moves + another board's creation
+});
+
+test("task progress is an integer persisted with history; manual changes do not move lanes", async () => {
+  const h = harness(), a = await h.create();
+  const created = await h.req("POST", a.path + "/tasks", a.token, { revision: 1, title: "制作素材" });
+  assert.equal(created.data.task.progress, 0);
+  const p = a.path + "/tasks/" + created.data.task.id;
+  for (const progress of [-1, 101, 1.5, "25", null]) {
+    const invalid = await h.req("PATCH", p, a.token, { revision: 2, progress });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.data.code, "INVALID_PROGRESS");
+  }
+  const manual = await h.req("PATCH", p, a.token, { revision: 2, progress: 45 });
+  assert.equal(manual.data.task.progress, 45);
+  assert.equal(manual.data.task.status, "todo");
+  const started = await h.req("PATCH", p, a.token, { revision: 3, status: "doing" });
+  assert.equal(started.data.task.progress, 45);
+  h.setClock("2026-11-30T16:00:00.000Z");
+  const done = await h.req("PATCH", p, a.token, { revision: 4, status: "done" });
+  assert.equal(done.data.task.progress, 100);
+  const history = await h.req("GET", a.path + "/history?date=2026-11-30", a.token);
+  assert.equal(history.data.tasks[0].progress, 45);
+  const reopened = await h.req("PATCH", a.path + "/tasks/batch-status", a.token,
+    { revision: 5, taskIds: [created.data.task.id], fromStatus: "done" });
+  assert.equal(reopened.status, 200);
+  assert.equal((await h.req("GET", a.path, a.token)).data.board.tasks[0].progress, 0);
+});
+
+test("pre-existing records and snapshots without progress derive it from their own status", async () => {
+  const h = harness(), a = await h.create();
+  const old = await h.req("POST", a.path + "/tasks", a.token, { revision: 1, title: "历史任务", status: "done" });
+  delete h.collections.kanbanBoards.get(a.id).tasks[0].progress;
+  delete h.collections.kanbanTaskEvents.get(a.id + ":2").task.progress;
+  assert.equal((await h.req("GET", a.path, a.token)).data.board.tasks[0].progress, 100);
+  assert.equal((await h.req("GET", a.path + "/history?date=2026-11-30", a.token)).data.tasks[0].progress, 100);
+  const edit = await h.req("PATCH", a.path + "/tasks/" + old.data.task.id, a.token, { revision: 2, progress: 97 });
+  assert.equal(edit.data.task.progress, 97);
+  assert.equal(edit.data.task.status, "done");
 });
