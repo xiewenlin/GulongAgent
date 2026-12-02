@@ -14,6 +14,18 @@ function weeksOf(month) {
   return weeks;
 }
 const fallbackError = e => e.detail || "未能保存或加载计划，请稍后重试。";
+const PLAN_LABELS = {
+  monthly: { form: "月度计划", history: "月计划历史" },
+  "team-weekly": { form: "团队周计划", history: "团队周计划历史" },
+  weekly: { form: "我的周计划", history: "周计划历史" },
+};
+function PlanText({ entry, empty }) {
+  if (!entry) return <p className="kb-plan-text">{empty}</p>;
+  return <div className="kb-plan-record">
+    <h4 className="kb-plan-title">{entry.title || "未填写标题"}</h4>
+    <p className="kb-plan-text">{entry.body}</p>
+  </div>;
+}
 export default function KanbanPlans({ board, today, call, refresh, openTask }) {
   const [month, setMonth] = useState(today.slice(0, 7));
   const [week, setWeek] = useState(() => iso(monday(new Date(today + "T00:00:00Z"))));
@@ -32,10 +44,13 @@ export default function KanbanPlans({ board, today, call, refresh, openTask }) {
   const reportState = reportResult?.period === period ? reportResult : null;
   const report = reportState?.value;
   const isOwnView = memberId === board.self.id;
-  const canEditMonth = plan?.canEditMonth && board.self.planAdmin === true;
+  const canManageTeam = board.self.role === "owner" || board.self.role === "admin";
+  const canEditMonth = canManageTeam && plan?.canEditMonth === true;
+  const canEditTeamWeek = canManageTeam && plan?.canEditTeamWeek === true;
+  const canEdit = kind => kind === "monthly" ? canEditMonth : kind === "team-weekly" ? canEditTeamWeek : isOwnView;
   const weekly = (plan?.weekly || []).filter(entry => !memberId || entry.memberId === memberId);
   const myWeek = isOwnView ? weekly[0] : null;
-  const activeEdit = edit?.memberId === memberId && (edit.kind === "monthly" ? canEditMonth : isOwnView) ? edit : null;
+  const activeEdit = edit?.memberId === memberId && canEdit(edit.kind) ? edit : null;
   const activeHistory = history?.memberId === memberId ? history : null;
   const name = id => board.members.find(member => member.id === id)?.name || "团队成员";
   useEffect(() => {
@@ -61,18 +76,19 @@ export default function KanbanPlans({ board, today, call, refresh, openTask }) {
     setMonth(nextMonth); setWeek(nextWeek); setEdit(null); setHistory(null); setNotice("");
   };
   const open = kind => {
-    if (!plan || (kind === "monthly" ? !canEditMonth : !isOwnView)) return;
-    const existing = kind === "monthly" ? plan.monthly : myWeek;
-    setEdit({ kind, memberId, body: existing?.body || "", revision: existing?.revision || 0, monthRevision: plan.monthly?.revision ?? null });
+    if (!plan || !canEdit(kind)) return;
+    const existing = kind === "monthly" ? plan.monthly : kind === "team-weekly" ? plan.teamWeekly : myWeek;
+    setEdit({ kind, memberId, title: existing?.title || "", body: existing?.body || "",
+      revision: existing?.revision || 0, monthRevision: plan.monthly?.revision ?? null });
     setNotice(""); setHistory(null);
   };
   const save = async e => {
     e.preventDefault();
-    if (busy || !activeEdit?.body.trim()) return;
+    if (busy || !activeEdit?.title.trim() || !activeEdit?.body.trim()) return;
     setBusy(true); setNotice("");
     try {
-      const { kind, body, revision, monthRevision } = activeEdit;
-      await call("/plans/" + kind, { method: "PUT", data: { month, week, body, revision, monthRevision } });
+      const { kind, title, body, revision, monthRevision } = activeEdit;
+      await call("/plans/" + kind, { method: "PUT", data: { month, week, title, body, revision, monthRevision } });
       setEdit(null); setReload(n => n + 1); await refresh();
     } catch (e) { setNotice(fallbackError(e)); setReload(n => n + 1); }
     finally { setBusy(false); }
@@ -82,6 +98,7 @@ export default function KanbanPlans({ board, today, call, refresh, openTask }) {
     try {
       const qs = new URLSearchParams(kind === "monthly" ? { month } : { month, week });
       if (kind === "weekly" && memberId) qs.set("memberId", memberId);
+      if (kind === "team-weekly") qs.set("kind", kind);
       const data = await call("/plans/history?" + qs);
       setHistory({ kind, memberId, rows: data.records });
     } catch (e) { setNotice(fallbackError(e)); }
@@ -109,43 +126,56 @@ export default function KanbanPlans({ board, today, call, refresh, openTask }) {
           {member.id === board.self.id ? "我的周计划（" + member.name + "）" : member.name}
         </option>)}
       </select></label>
-      <p className="kb-hint">只筛选周计划内容，不改变团队报表统计。</p>
+      <p className="kb-hint">只筛选成员周计划，不改变团队计划或报表统计。</p>
     </div>
     {notice && <p className="kb-alert" role="alert">{notice}</p>}
     <div className="kb-plan-grid">
       <article className="kb-plan">
         <div className="kb-plan-head"><h3>团队月计划</h3>
-          {canEditMonth && <button type="button" className="kb-secondary" disabled={busy || !!activeEdit} onClick={() => open("monthly")}>制定月计划</button>}
+          {canEditMonth && <button type="button" className="kb-secondary" disabled={busy || !!activeEdit} onClick={() => open("monthly")}>
+            {plan.monthly ? "编辑月计划" : "制定月计划"}
+          </button>}
         </div>
-        <p className="kb-plan-text">{plan?.monthly?.body || (plan ? "管理员尚未发布本月计划。" : "正在读取计划…")}</p>
+        <PlanText entry={plan?.monthly} empty={plan ? "创建者或管理员尚未发布本月计划。" : "正在读取计划…"} />
         {plan?.monthly && <button type="button" className="kb-link" disabled={busy || !!activeEdit} onClick={() => fetchHistory("monthly")}>月计划历史</button>}
       </article>
       <article className="kb-plan">
-        <div className="kb-plan-head"><h3>{selectedMember ? "个人周计划" : "团队周计划"}</h3>
-          {plan && isOwnView && <button type="button" className="kb-secondary" disabled={busy || !!activeEdit} onClick={() => open("weekly")}>编辑我的周计划</button>}
+        <div className="kb-plan-head"><h3>团队周计划</h3>
+          {canEditTeamWeek && <button type="button" className="kb-secondary" disabled={busy || !!activeEdit} onClick={() => open("team-weekly")}>编辑团队周计划</button>}
         </div>
-        <p className="kb-hint">{selectedMember ? selectedMember.name + " · " : ""}
-          {plan?.monthly ? "对应 " + month + " 团队月计划。" : "团队月计划未发布，可先填写个人周计划。"}
-          {!selectedMember && " 在「周计划视角」选择自己即可编辑个人周计划。"}</p>
-        {weekly.length ? <ul className="kb-week-list">{weekly.map(row => <li key={row.memberId}>
-          <b>{name(row.memberId)}</b><p className="kb-plan-text">{row.body}</p>
-        </li>)}</ul> : <p className="kb-hint">{selectedMember ? "该成员本周暂无计划。" : "本周暂无成员计划。"}</p>}
-        {!!weekly.length && <button type="button" className="kb-link" disabled={busy || !!activeEdit} onClick={() => fetchHistory("weekly")}>周计划历史</button>}
+        <PlanText entry={plan?.teamWeekly} empty={plan ? "创建者或管理员尚未发布本周团队计划。" : "正在读取计划…"} />
+        {plan?.teamWeekly && <button type="button" className="kb-link" disabled={busy || !!activeEdit} onClick={() => fetchHistory("team-weekly")}>团队周计划历史</button>}
+        <section className="kb-member-plans" aria-label={selectedMember ? "个人周计划" : "成员周计划汇总"}>
+          <div className="kb-plan-head"><h4>{selectedMember ? "个人周计划" : "成员周计划汇总"}</h4>
+            {plan && isOwnView && <button type="button" className="kb-secondary" disabled={busy || !!activeEdit} onClick={() => open("weekly")}>编辑我的周计划</button>}
+          </div>
+          <p className="kb-hint">{selectedMember ? selectedMember.name + " · " : ""}
+            {plan?.monthly ? "对应 " + month + " 团队月计划。" : "团队月计划未发布，可先填写个人周计划。"}
+            {!selectedMember && " 在「周计划视角」选择自己即可编辑。"}
+          </p>
+          {weekly.length ? <ul className="kb-week-list">{weekly.map(row => <li key={row.memberId}>
+            <small>{name(row.memberId)}</small>
+            <PlanText entry={row} />
+          </li>)}</ul> : <p className="kb-hint">{selectedMember ? "该成员本周暂无计划。" : "本周暂无成员计划。"}</p>}
+          {!!weekly.length && <button type="button" className="kb-link" disabled={busy || !!activeEdit} onClick={() => fetchHistory("weekly")}>周计划历史</button>}
+        </section>
       </article>
     </div>
     {activeEdit && <form className="kb-form kb-plan-edit" onSubmit={save}>
-      <label>{activeEdit.kind === "monthly" ? "月度计划内容" : "我的周计划内容"}<textarea rows={5} required maxLength={3000}
+      <label>{PLAN_LABELS[activeEdit.kind].form}标题<input type="text" required maxLength={120}
+        value={activeEdit.title} onChange={e => setEdit({ ...activeEdit, title: e.target.value })} /></label>
+      <label>{PLAN_LABELS[activeEdit.kind].form}内容<textarea rows={5} required maxLength={3000}
         value={activeEdit.body} onChange={e => setEdit({ ...activeEdit, body: e.target.value })} /></label>
       <div className="kb-actions"><button type="button" className="kb-secondary" disabled={busy} onClick={() => {setEdit(null);setNotice("");}}>取消</button>
-        <button className="kb-primary" disabled={busy || !activeEdit.body.trim()}>保存计划</button></div>
+        <button className="kb-primary" disabled={busy || !activeEdit.title.trim() || !activeEdit.body.trim()}>保存计划</button></div>
     </form>}
     {activeHistory && <div className="kb-plan-edit">
-      <div className="kb-plan-head"><h3>{activeHistory.kind === "monthly" ? "月计划历史" : "周计划历史"} · 最近 50 条</h3>
+      <div className="kb-plan-head"><h3>{PLAN_LABELS[activeHistory.kind].history} · 最近 50 条</h3>
         <button type="button" className="kb-link" onClick={() => setHistory(null)}>关闭历史</button></div>
       <ul className="kb-week-list">{activeHistory.rows.map(row => <li key={(row.memberId || "team") + ":" + row.revision}>
         <b>{name(row.updatedBy)} · 第 {row.revision} 版</b>
         <small>{new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short", timeZone:"Asia/Shanghai" }).format(new Date(row.updatedAt))}</small>
-        <p className="kb-plan-text">{row.body}</p>
+        <PlanText entry={row} />
       </li>)}</ul>
     </div>}
     {report && <KanbanReport report={report} month={month} week={week} onTask={openTask} />}

@@ -274,7 +274,6 @@ test("owner can appoint or revoke monthly planners; members keep only their own 
   const weekly = { ...period, body: "周执行", revision: 0, monthRevision: 1 };
   const draft = await plan(memberB.token, "weekly", { ...weekly, week: "2026-12-07", monthRevision: null });
   assert.equal(draft.status, 200); assert.equal(draft.data.plan.monthRevision, null);
-  assert.equal((await plan(a.token, "monthly", monthly)).status, 403);
   assert.equal((await plan(memberA.token, "monthly", monthly)).status, 403);
   assert.equal((await setRole(memberA.token, "admin", 4)).status, 403);
   assert.equal((await setRole(a.token, "admin", 4)).status, 200);
@@ -300,18 +299,88 @@ test("owner can appoint or revoke monthly planners; members keep only their own 
   assert.deepEqual(personal.data.records.map(record => record.memberId), [memberA.member.id]);
 });
 
-test("team creator must explicitly enable and can revoke their own monthly planner permission without transferring ownership", async () => {
+test("team creator can edit both team plans without granting themself an administrator role", async () => {
   const h = harness(), a = await h.create();
   const board = (await h.req("GET", a.path, a.token)).data.board;
   assert.equal(board.self.planAdmin, undefined);
   const path = a.path + "/members/" + board.self.id + "/role";
-  const month = { month: "2026-12", body: "目标", revision: 0 };
-  const write = () => h.req("PUT", a.path + "/plans/monthly", a.token, month);
-  assert.equal((await write()).status, 403);
-  assert.deepEqual((await h.req("PATCH", path, a.token, { role: "admin", revision: 1 })).data,
-    { role: "owner", planAdmin: true, revision: 2 });
-  assert.equal((await write()).status, 200);
-  assert.equal((await h.req("PATCH", path, a.token, { role: "member", revision: 3 })).status, 200);
-  assert.equal((await write()).status, 403);
+  const period = { month: "2026-12", week: "2026-11-30" };
+  const request = a.path + "/plans";
+  const flags = (await h.req("GET", request + "?month=" + period.month + "&week=" + period.week, a.token)).data;
+  assert.equal(flags.canEditMonth, true);
+  assert.equal(flags.canEditTeamWeek, true);
+  assert.equal((await h.req("PUT", request + "/monthly", a.token, { ...period, title: "月", body: "目标", revision: 0 })).status, 200);
+  assert.equal((await h.req("PUT", request + "/team-weekly", a.token,
+    { ...period, title: "周", body: "目标", revision: 0, monthRevision: 1 })).status, 200);
+  assert.deepEqual((await h.req("PATCH", path, a.token, { role: "admin", revision: 3 })).data,
+    { role: "owner", planAdmin: true, revision: 4 });
+  assert.equal((await h.req("PATCH", path, a.token, { role: "member", revision: 4 })).status, 200);
+  assert.equal((await h.req("PUT", request + "/monthly", a.token, { ...period, title: "月", body: "更新", revision: 1 })).status, 200);
   assert.equal((await h.req("GET", a.path, a.token)).data.board.self.role, "owner");
+});
+
+test("team weekly, personal weekly and monthly titles and histories stay separate and compatible", async () => {
+  const h = harness(), a = await h.create(), other = await h.create();
+  const member = (await h.req("POST", a.path + "/members", a.token, { revision: 1, name: "甲" })).data;
+  const path = a.path + "/plans", period = { month: "2026-12", week: "2026-11-30" };
+  const periodQuery = "?month=2026-12&week=2026-11-30";
+  const write = (kind, token, data) => h.req("PUT", path + "/" + kind, token, { ...period, ...data });
+  const read = async () => (await h.req("GET", path + periodQuery, member.token)).data;
+  const legacy = { body: "旧客户端只传正文", revision: 0 };
+  assert.equal((await write("monthly", a.token, legacy)).status, 200);
+  delete h.collections.kanbanPlans.get(a.id + ":2026-12").title;
+  delete h.collections.kanbanPlanEvents.get(a.id + ":2026-12:team:1").title;
+  assert.equal((await read()).monthly.title, "");
+  assert.equal((await write("weekly", member.token,
+    { title: "我自己的周计划", body: "个人正文", revision: 0, monthRevision: 1 })).status, 200);
+  let board = await read();
+  assert.equal(board.teamWeekly, null, "personal entries are never synthesized into a team plan");
+  assert.equal(board.canEditMonth, false);
+  assert.equal(board.canEditTeamWeek, false);
+  assert.equal(board.weekly[0].title, "我自己的周计划");
+  const initial = { title: "团队一号标题", body: "团队一号正文", revision: 0, monthRevision: 1 };
+  assert.equal((await write("team-weekly", member.token, initial)).data.code, "TEAM_WEEKLY_ADMIN_REQUIRED");
+  assert.equal((await write("team-weekly", other.token, initial)).status, 404);
+  assert.equal((await write("team-weekly", a.token, { ...initial, title: "  " })).status, 400);
+  assert.equal((await write("team-weekly", a.token, { ...initial, title: "第二\n行" })).status, 400);
+  assert.equal((await write("team-weekly", a.token, { ...initial, title: "长".repeat(121) })).status, 400);
+  assert.equal((await write("team-weekly", a.token, { ...initial, memberId: member.member.id })).status, 400);
+  assert.equal((await write("team-weekly", a.token, initial)).status, 200);
+  assert.equal((await write("team-weekly", a.token, initial)).data.code, "PLAN_REVISION_CONFLICT");
+  const memberPath = a.path + "/members/" + member.member.id + "/role";
+  const revision = async () => (await h.req("GET", a.path, a.token)).data.board.revision;
+  assert.equal((await h.req("PATCH", memberPath, a.token, { role: "admin", revision: await revision() })).status, 200);
+  board = await read();
+  assert.equal(board.canEditMonth, true);
+  assert.equal(board.canEditTeamWeek, true);
+  assert.equal(board.teamWeekly.title, initial.title);
+  assert.equal(board.teamWeekly.memberId, undefined);
+  const newMonth = await write("monthly", member.token, { title: "团队月度目标", body: "补上月标题", revision: 1 });
+  assert.equal(newMonth.data.plan.title, "团队月度目标");
+  assert.equal((await write("team-weekly", member.token, { ...initial, revision: 1 })).data.code, "PLAN_REVISION_CONFLICT");
+  h.setClock("2026-12-01T03:12:00.000Z");
+  const later = await write("team-weekly", member.token, { body: "旧客户端编辑团队正文", revision: 1, monthRevision: 2 });
+  assert.equal(later.data.plan.title, initial.title, "omitting a title must not erase a saved title");
+  assert.equal(later.data.plan.revision, 2);
+  assert.equal(later.data.plan.updatedBy, member.member.id);
+  assert.equal((await read()).weekly.length, 1);
+
+  const weekHistory = path + "/history" + periodQuery;
+  const teamHistory = weekHistory + "&kind=team-weekly";
+  const personalHistory = (await h.req("GET", weekHistory, member.token)).data.records;
+  assert.deepEqual(personalHistory.map(r => r.title), ["我自己的周计划"]);
+  const teamHistoryResponse = await h.req("GET", teamHistory, member.token);
+  assert.deepEqual(teamHistoryResponse.data.records.map(r => [r.title, r.body, r.revision]),
+    [[initial.title, "旧客户端编辑团队正文", 2], [initial.title, initial.body, 1]]);
+  assert.equal((await h.req("GET", teamHistory, other.token)).status, 404);
+  assert.equal((await h.req("GET", teamHistory + "&memberId=" + member.member.id, member.token)).status, 400);
+  const monthHistory = (await h.req("GET", path + "/history?month=2026-12", member.token)).data.records;
+  assert.deepEqual(monthHistory.map(row => row.title), ["团队月度目标", ""]);
+  assert.equal((await h.req("PATCH", memberPath, a.token, { role: "member", revision: await revision() })).status, 200);
+  assert.equal((await write("team-weekly", member.token, { ...initial, revision: 2, monthRevision: 2 })).status, 403);
+  const before = await revision();
+  h.failJournal();
+  assert.equal((await write("team-weekly", a.token, { ...initial, revision: 2, monthRevision: 2 })).status, 503);
+  assert.equal(await revision(), before, "failed history write also rolls back the board fence");
+  assert.equal((await read()).teamWeekly.revision, 2);
 });
