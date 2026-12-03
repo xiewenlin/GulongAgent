@@ -4,7 +4,7 @@ import {
   Copy, DotsSixVertical, Feather, Tray, Palette, Plus, SquaresFour, User, Users, X, ChartBar,
 } from "@phosphor-icons/react";
 import QRCode from "qrcode";
-import { KANBAN_PRESETS } from "../../shared/kanban-appearances.mjs";
+import { KANBAN_DEFAULT_FONT_SIZE, KANBAN_PRESETS } from "../../shared/kanban-appearances.mjs";
 import KanbanPlans from "./KanbanPlans.jsx";
 import "./kanban.css";
 
@@ -573,7 +573,7 @@ export default function KanbanPage() {
   const tasks = (board?.tasks || []).filter(t => !forMember || t.assigneeId === selected);
   const liveDetail = modal?.type === "detail" && board?.tasks.find(t => t.id === modal.id);
   const theme = { ...DEFAULT_THEME, ...board?.theme, ...board?.appearance, ...themePreview };
-  const cssVars = { "--kb-paper": theme.paper, "--kb-accent": theme.accent, "--kb-on-accent": onAccent(theme.accent), "--kb-ink": theme.ink, "--kb-scale": (Number(theme.fontSize) || 16) / 16 };
+  const cssVars = { "--kb-paper": theme.paper, "--kb-accent": theme.accent, "--kb-on-accent": onAccent(theme.accent), "--kb-ink": theme.ink, "--kb-scale": (Number(theme.fontSize) || KANBAN_DEFAULT_FONT_SIZE) / 16 };
   const preview = next => { setThemePreview(next); setAppearanceStatus(""); };
   const saveAppearance = async ({ style, accent, ink, paper, fontSize }) => {
     const appearance = { style, accent, ink, paper, fontSize };

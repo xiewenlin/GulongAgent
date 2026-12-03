@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { KANBAN_PRESETS } from "../shared/kanban-appearances.mjs";
+import { KANBAN_DEFAULT_FONT_SIZE, KANBAN_PRESETS } from "../shared/kanban-appearances.mjs";
 import { buildKanbanReport, reportCohorts } from "./kanban-report.js";
 
 const BASE = "/api/kanban/boards";
@@ -9,7 +9,16 @@ const DAY = 86_400_000;
 const MAX_BODY = 16_384;
 const MAX_TEAM_PLAN_ITEMS = 12;
 const MAX_TEAM_PLAN_BODY = 256 * 1024;
-const THEME = { accent: "#ad4f2b", ink: "#382414", fontSize: 16 };
+const THEME = { accent: "#ad4f2b", ink: "#382414", fontSize: KANBAN_DEFAULT_FONT_SIZE };
+function teamTheme(board) {
+  const theme = { ...THEME, ...board.theme };
+  // Older boards stored the stock theme literally. Upgrade its default at
+  // read time, without modifying saved personal appearances or custom themes.
+  if (!board.themeCustomized && theme.accent === THEME.accent && theme.ink === THEME.ink && theme.fontSize === 16) {
+    theme.fontSize = KANBAN_DEFAULT_FONT_SIZE;
+  }
+  return theme;
+}
 const STATUSES = new Set(["todo", "doing", "done"]);
 const NEXT_LANE = new Map([["todo", "doing"], ["doing", "done"], ["done", "todo"]]);
 const generateToken = () => "kb_" + randomBytes(32).toString("base64url");
@@ -53,7 +62,7 @@ function newMember(board, name) {
 function boardView(board, self) {
   const appearance = board.appearances?.[self.id];
   return {
-    id: board._id, teamName: board.teamName, revision: board.revision, theme: board.theme,
+    id: board._id, teamName: board.teamName, revision: board.revision, theme: teamTheme(board),
     ownerId: board.members.find(m => m.role === "owner")?.id,
     administratorIds: administratorIds(board),
     members: board.members.map(m => ({ ...publicMember(m), ...(effectiveMember(m, board).role === "admin" ? { role: "admin" } : {}),
@@ -551,11 +560,11 @@ export function registerKanbanRoutes(app, deps = {}) {
   });
   route("patch", "/:id/theme", (c) => mutation(c, { owner: true }, (body, board) => {
     fields(body, ["theme", "revision"]); fields(body.theme, ["accent", "ink", "fontSize"]);
-    const { accent, ink, fontSize } = { ...board.theme, ...body.theme };
+    const { accent, ink, fontSize } = { ...teamTheme(board), ...body.theme };
     if (![accent, ink].every((s) => typeof s === "string" && /^#[\da-f]{6}$/i.test(s)) ||
         !Number.isInteger(fontSize) || fontSize < 12 || fontSize > 24) fail("INVALID_THEME", "请选择有效的颜色和 12–24 的字号");
     const theme = { accent, ink, fontSize };
-    return { set: { theme }, response: { theme } };
+    return { set: { theme, themeCustomized: true }, response: { theme } };
   }));
   // Update only the member's preference, not the shared task/roster revision.
   route("patch", "/:id/appearance", async (c) => {

@@ -228,8 +228,24 @@ test("seven personal presets and custom appearance persist only for the authenti
   const custom = { ...appearance, ink: "#223344", paper: "#f9fafb", fontSize: 20 };
   assert.equal((await h.req("PATCH", target, member, { appearance: custom, revision: 2 })).status, 200);
   assert.deepEqual((await view(member)).appearance, custom);
-  assert.equal((await view(a.token)).theme.fontSize, 16);
+  assert.equal((await view(a.token)).theme.fontSize, 12);
   assert.equal((await view(a.token)).revision, 2);
+});
+
+test("stock kanban font defaults to 12px without overriding saved personal or explicit team sizes", async () => {
+  const h = harness(), a = await h.create();
+  const view = async () => (await h.req("GET", a.path, a.token)).data.board;
+  assert.ok(KANBAN_PRESETS.every(p => p.fontSize === 12));
+  assert.equal((await view()).theme.fontSize,12);
+  const stored = h.collections.kanbanBoards.get(a.id);
+  stored.theme.fontSize = 16;
+  assert.equal((await view()).theme.fontSize,12);
+  assert.equal(stored.theme.fontSize,16);
+  const { name, ...appearance } = KANBAN_PRESETS[0];
+  assert.equal((await h.req("PATCH",a.path+"/appearance",a.token,{appearance:{...appearance,fontSize:16},revision:1})).status,200);
+  assert.equal((await view()).appearance.fontSize,16);
+  assert.equal((await h.req("PATCH",a.path+"/theme",a.token,{theme:{fontSize:16},revision:1})).status,200);
+  assert.equal((await view()).theme.fontSize,16);
 });
 
 test("lane batches are all-or-nothing and preserve per-task history at each transition", async () => {
