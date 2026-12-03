@@ -624,7 +624,7 @@ export default function KanbanPage() {
     {connection && <div className="kb-banner" role="status">{connection} <button type="button" className="kb-link" onClick={() => retry(v => v + 1)}><ArrowClockwise /> 重试</button></div>}
     {warning && <div className="kb-banner" role="status">{warning}</div>}{!modal && alert}
     {!board && !loading && !connection && <div className="kb-banner">{session.id ? "此设备尚未加入这个团队。请使用创建者发给你的专属邀请链接。" : "创建团队，或打开团队发来的专属邀请，即可开始协作。"}</div>}
-    {planning && board && <KanbanPlans key={board.id + ":" + board.self.id} board={board}
+    {planning && board && <KanbanPlans key={board.id + ":" + board.self.id} board={board} Dialog={Modal}
       today={today()} call={planCall} refresh={planRefresh} openTask={id => open({ type: "detail", id })} />}
     {!planning && <section className="kb-lanes" aria-label="任务看板">{LANES.map(({ id, name, icon: Icon, next, action, batch }) => {
       const list = tasks.filter(t => t.status === id);

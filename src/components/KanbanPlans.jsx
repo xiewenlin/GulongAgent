@@ -32,7 +32,7 @@ function GroupedPlanText({ entry, empty }) {
   return <ol className="kb-month-items">{(entry.items || [entry]).map((item, index) =>
     <li key={index}><PlanText entry={item} /></li>)}</ol>;
 }
-export default function KanbanPlans({ board, today, call, refresh, openTask }) {
+export default function KanbanPlans({ board, today, call, refresh, openTask, Dialog }) {
   const [month, setMonth] = useState(today.slice(0, 7));
   const [week, setWeek] = useState(() => iso(monday(new Date(today + "T00:00:00Z"))));
   const [memberId, setMemberId] = useState("");
@@ -59,6 +59,7 @@ export default function KanbanPlans({ board, today, call, refresh, openTask }) {
   const myWeek = isOwnView ? weekly[0] : null;
   const activeEdit = edit?.memberId === memberId && canEdit(edit.kind) ? edit : null;
   const validEdit = activeEdit && (activeEdit.items ?? [activeEdit]).every(item => item.title.trim() && item.body.trim());
+  const closeEdit = () => { setEdit(null); setNotice(""); };
   const activeHistory = history?.memberId === memberId ? history : null;
   const name = id => board.members.find(member => member.id === id)?.name || "团队成员";
   useEffect(() => {
@@ -142,11 +143,11 @@ export default function KanbanPlans({ board, today, call, refresh, openTask }) {
       </select></label>
       <p className="kb-hint">只筛选成员周计划，不改变团队计划或报表统计。</p>
     </div>
-    {notice && <p className="kb-alert" role="alert">{notice}</p>}
+    {notice && !activeEdit && <p className="kb-alert" role="alert">{notice}</p>}
     <div className="kb-plan-grid">
       <article className="kb-plan">
         <div className="kb-plan-head"><h3>团队月计划</h3>
-          {canEditMonth && <button type="button" className="kb-secondary" disabled={busy || !!activeEdit} onClick={() => open("monthly")}>
+          {canEditMonth && <button type="button" className="kb-secondary" aria-haspopup="dialog" disabled={busy} onClick={() => open("monthly")}>
             {plan.monthly ? "编辑月计划" : "制定月计划"}
           </button>}
         </div>
@@ -155,13 +156,13 @@ export default function KanbanPlans({ board, today, call, refresh, openTask }) {
       </article>
       <article className="kb-plan">
         <div className="kb-plan-head"><h3>团队周计划</h3>
-          {canEditTeamWeek && <button type="button" className="kb-secondary" disabled={busy || !!activeEdit} onClick={() => open("team-weekly")}>编辑团队周计划</button>}
+          {canEditTeamWeek && <button type="button" className="kb-secondary" aria-haspopup="dialog" disabled={busy} onClick={() => open("team-weekly")}>编辑团队周计划</button>}
         </div>
         <GroupedPlanText entry={plan?.teamWeekly} empty={plan ? "创建者或管理员尚未发布本周团队计划。" : "正在读取计划…"} />
         {plan?.teamWeekly && <button type="button" className="kb-link" disabled={busy || !!activeEdit} onClick={() => fetchHistory("team-weekly")}>团队周计划历史</button>}
         <section className="kb-member-plans" aria-label={selectedMember ? "个人周计划" : "成员周计划汇总"}>
           <div className="kb-plan-head"><h4>{selectedMember ? "个人周计划" : "成员周计划汇总"}</h4>
-            {plan && isOwnView && <button type="button" className="kb-secondary" disabled={busy || !!activeEdit} onClick={() => open("weekly")}>编辑我的周计划</button>}
+            {plan && isOwnView && <button type="button" className="kb-secondary" aria-haspopup="dialog" disabled={busy} onClick={() => open("weekly")}>编辑我的周计划</button>}
           </div>
           <p className="kb-hint">{selectedMember ? selectedMember.name + " · " : ""}
             {plan?.monthly ? "对应 " + month + " 团队月计划。" : "团队月计划未发布，可先填写个人周计划。"}
@@ -175,7 +176,11 @@ export default function KanbanPlans({ board, today, call, refresh, openTask }) {
         </section>
       </article>
     </div>
-    {activeEdit && <form className="kb-form kb-plan-edit" onSubmit={save}>
+    {activeEdit && <Dialog title={activeEdit.kind === "monthly" ? "编辑月计划" : activeEdit.kind === "team-weekly" ? "编辑团队周计划" : "编辑我的周计划"}
+      onClose={closeEdit} busy={busy}>
+      <p className="kb-hint">{month}{activeEdit.kind !== "monthly" ? " · 周次 " + week : ""}</p>
+      {notice && <p className="kb-alert" role="alert">{notice}</p>}
+      <form className="kb-form" onSubmit={save}>
       {activeEdit.items ? <>
         {activeEdit.items.map((item, index) => <fieldset className="kb-month-fieldset" key={item.key}>
           <legend>第 {index + 1} 组{PLAN_LABELS[activeEdit.kind].group}</legend>
@@ -195,9 +200,10 @@ export default function KanbanPlans({ board, today, call, refresh, openTask }) {
         value={activeEdit.title} onChange={e => setEdit({ ...activeEdit, title: e.target.value })} /></label>
       <label>{PLAN_LABELS[activeEdit.kind].form}内容<textarea rows={5} required maxLength={3000}
         value={activeEdit.body} onChange={e => setEdit({ ...activeEdit, body: e.target.value })} /></label></>}
-      <div className="kb-actions"><button type="button" className="kb-secondary" disabled={busy} onClick={() => {setEdit(null);setNotice("");}}>取消</button>
+      <div className="kb-actions"><button type="button" className="kb-secondary" disabled={busy} onClick={closeEdit}>取消</button>
         <button className="kb-primary" disabled={busy || !validEdit}>保存计划</button></div>
-    </form>}
+      </form>
+    </Dialog>}
     {activeHistory && <div className="kb-plan-edit">
       <div className="kb-plan-head"><h3>{PLAN_LABELS[activeHistory.kind].history} · 最近 {activeHistory.kind === "weekly" ? 50 : 20} 条</h3>
         <button type="button" className="kb-link" onClick={() => setHistory(null)}>关闭历史</button></div>
