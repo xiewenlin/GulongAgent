@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 // Used only by unit tests and the explicitly loopback-only QA entry point.
 // This adapter has no filesystem/network/database dependencies.
 export function createKanbanMemory({ now = () => new Date() } = {}) {
-  const collections = { kanbanBoards: new Map(), kanbanTaskEvents: new Map(), kanbanPlans: new Map(), kanbanPlanEvents: new Map() };
+  const collections = { kanbanBoards: new Map(), kanbanTaskEvents: new Map(), kanbanPlans: new Map(), kanbanPlanEvents: new Map(), kanbanRecoveryEvents: new Map() };
   const limits = new Map();
   let lane = Promise.resolve(), failEvent = false;
   const matches = (doc, query) => Object.entries(query).every(([k, v]) =>
@@ -48,7 +48,7 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
           return doc && matches(doc, query) ? structuredClone(doc) : null;
         },
         async insertOne(doc, opts) {
-          if (name === "kanbanTaskEvents" || name === "kanbanPlanEvents") {
+          if (name === "kanbanTaskEvents" || name === "kanbanPlanEvents" || name === "kanbanRecoveryEvents") {
             assert.ok(opts?.session?.pending); if (failEvent) throw Error("injected journal failure");
           }
           assert.ok(!read(doc._id, opts)); write(doc, opts);

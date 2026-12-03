@@ -8,7 +8,7 @@ import { KANBAN_PRESETS } from "../../shared/kanban-appearances.mjs";
 // A patch-only workspace may point at the original project's installed dependencies.
 const { Hono } = createRequire(process.env.KANBAN_TEST_DEPENDENCIES_FROM || import.meta.url)("hono");
 const base = "/api/kanban/boards";
-function harness() {
+function harness({ onlyOwner = false } = {}) {
   const app = new Hono();
   let clock = new Date("2026-11-30T15:59:59.999Z");
   const { deps, collections, failJournal } = createKanbanMemory({ now: () => clock });
@@ -20,7 +20,12 @@ function harness() {
   }
   async function create() {
     const { status, data } = await req("POST", base, null, { teamName: "协作组", ownerName: "组长" });
-    assert.equal(status, 201); return { path: base + "/" + data.boardId, token: data.token, id: data.boardId };
+    assert.equal(status, 201);
+    if (onlyOwner) {
+      const board = collections.kanbanBoards.get(data.boardId);
+      board.administratorIds = [board.members[0].id];
+    }
+    return { path: base + "/" + data.boardId, token: data.token, id: data.boardId };
   }
   return { req, create, collections, setClock: (d) => { clock = new Date(d); }, failJournal };
 }
@@ -33,7 +38,8 @@ test("teams authenticate solely by scoped random credentials; owner-only invites
   assert.equal(r.headers.get("cache-control"), "private, no-store");
   const board = r.data.board;
   assert.equal(board.teamName, "协作组"); assert.equal(board.self.role, "owner");
-  assert.deepEqual(board.members, [{ id: board.self.id, name: "组长" }]);
+  assert.deepEqual(board.administratorIds, [board.self.id]);
+  assert.deepEqual(board.members, [{ id: board.self.id, name: "组长", planAdmin: true }]);
   assert.ok(!JSON.stringify(h.collections.kanbanBoards.get(a.id)).includes(a.token));
   for (const path of [a.path, a.path + "/history?date=2026-11-30"]) {
     assert.equal((await h.req("GET", path, b.token)).status, 404);
@@ -47,7 +53,7 @@ test("teams authenticate solely by scoped random credentials; owner-only invites
   assert.deepEqual(Object.keys(invite.member).sort(), ["id", "name"]);
   assert.ok(!JSON.stringify(h.collections.kanbanBoards.get(a.id)).includes(invite.token));
   const joined = (await h.req("GET", a.path, invite.token)).data.board;
-  assert.deepEqual(joined.self, { id: invite.member.id, role: "member" });
+  assert.deepEqual(joined.self, { id: invite.member.id, role: "admin", planAdmin: true });
   assert.ok(!JSON.stringify(joined).includes("tokenHash"));
   assert.equal((await h.req("POST", a.path + "/members", invite.token, { name: "其他", revision: 2 })).status, 403);
   assert.equal((await h.req("PATCH", a.path + "/theme", invite.token, { theme: { fontSize: 20 }, revision: 2 })).status, 403);
@@ -55,6 +61,65 @@ test("teams authenticate solely by scoped random credentials; owner-only invites
   r = await h.req("PATCH", a.path + "/theme", a.token, { theme: { accent: "#336677", fontSize: 18 }, revision: 2 });
   assert.equal(r.status, 200); assert.equal(r.data.theme.fontSize, 18);
   assert.equal((await h.req("GET", a.path, invite.token)).data.board.theme.accent, "#336677");
+});
+
+test("the first two members are admins, and replacement and credential recovery are scoped and atomic", async () => {
+  const h = harness(), a = await h.create(), b = await h.create();
+  const read = async token => (await h.req("GET", a.path, token)).data.board;
+  const owner = (await read(a.token)).self.id;
+  const add = async (name, revision) => (await h.req("POST", a.path + "/members", a.token, { name, revision })).data;
+  const first = await add("先加入", 1), second = await add("后加入", 2);
+  const role = (token, member, fields) => h.req("PATCH", a.path + "/members/" + member + "/role", token, fields);
+  const invite = (token, member, revision) => h.req("POST", a.path + "/members/" + member + "/recovery-invite", token, { revision });
+  const redeem = (team, token, data) => h.req("POST", team.path + "/account-recovery/redeem", token, data);
+  const initial = (await h.req("PUT", a.path + "/login-credentials", a.token, { username: "原创建者", password: "旧密码" })).data;
+  const credentials = { username: "新创建者", password: " 新密码🔐 " };
+  assert.deepEqual((await read(a.token)).administratorIds, [owner, first.member.id]);
+  assert.equal((await read(first.token)).self.role, "admin");
+  assert.equal((await invite(second.token, owner, 4)).status, 403);
+  assert.equal((await invite(b.token, owner, 4)).status, 404);
+  assert.equal((await role(a.token, second.member.id, { role:"admin", revision:4 })).data.code, "ADMIN_LIMIT");
+  const firstInvite = await invite(first.token, owner, 4);
+  assert.equal(firstInvite.status, 201);
+  assert.equal((await h.req("GET", a.path, firstInvite.data.token)).status, 404);
+  assert.equal((await redeem(b, firstInvite.data.token, credentials)).status, 404);
+  assert.equal((await role(a.token, second.member.id, { role:"admin", replaceMemberId:first.member.id, revision:5 })).status, 200);
+  assert.deepEqual((await read(a.token)).administratorIds, [owner, second.member.id]);
+  assert.equal((await redeem(a, firstInvite.data.token, credentials)).status, 404);
+  assert.equal((await invite(first.token, owner, 6)).status, 403);
+  const one = await invite(second.token, owner, 6);
+  const two = await invite(second.token, owner, 7);
+  assert.equal((await redeem(a, one.data.token, credentials)).status, 404);
+  assert.equal((await h.req("GET", a.path, initial.token)).status, 200);
+  const pair = await Promise.all([redeem(a,two.data.token,credentials),redeem(a,two.data.token,credentials)]);
+  assert.deepEqual(pair.map(r=>r.status).sort((x,y)=>x-y), [200,404]);
+  const newToken = pair.find(r=>r.status===200).data.token;
+  assert.equal((await read(newToken)).self.id, owner);
+  assert.equal((await read(newToken)).self.role, "owner");
+  assert.equal((await h.req("GET", a.path, a.token)).status, 404);
+  assert.equal((await h.req("GET", a.path, initial.token)).status, 404);
+  assert.equal((await h.req("POST", a.path + "/login", null, { username: "原创建者", password: "旧密码" })).status, 401);
+  assert.equal((await h.req("POST", a.path + "/login", null, credentials)).status, 200);
+  const events = [...h.collections.kanbanRecoveryEvents.values()];
+  assert.equal(events.filter(e=>e.action==="credentials_reset").length, 1);
+  assert.ok(!JSON.stringify(events).includes("新密码") && !JSON.stringify(events).includes(two.data.token));
+});
+
+test("recovery expires, does not consume a link on a username collision, and rolls back if auditing fails", async () => {
+  const h = harness(), a = await h.create();
+  const member = (await h.req("POST", a.path + "/members", a.token, { name: "成员", revision: 1 })).data;
+  await h.req("PUT", a.path + "/login-credentials", a.token, { username: "已占用", password: "原密码" });
+  const endpoint = a.path + "/members/" + member.member.id + "/recovery-invite";
+  const redeem = (token, username) => h.req("POST", a.path+"/account-recovery/redeem", token, { username, password:"新密码" });
+  const one = await h.req("POST", endpoint, a.token, { revision: 3 });
+  assert.equal((await redeem(one.data.token,"已占用")).data.code,"USERNAME_TAKEN");
+  h.setClock(new Date(one.data.expiresAt).toISOString());
+  assert.equal((await redeem(one.data.token,"找回后")).status,404);
+  const two = await h.req("POST", endpoint, a.token, { revision:4 });
+  h.failJournal();
+  assert.equal((await redeem(two.data.token,"找回后")).status,503);
+  assert.equal((await h.req("GET", a.path, member.token)).status,200);
+  assert.equal(h.collections.kanbanRecoveryEvents.size,2);
 });
 
 test("Shanghai day-end task history returns original detail and assignment, not current state or earlier assignments", async () => {
@@ -124,7 +189,7 @@ test("self-join invitations are board-scoped, non-reading, and members get priva
   assert.deepEqual(pair.map(r => r.status).sort(), [201, 409]);
   const { data } = pair.find(r => r.status === 201);
   assert.equal(data.boardId, a.id); assert.match(data.token, /^kb_/);
-  assert.deepEqual((await h.req("GET", a.path, data.token)).data.board.self, { role: "member", id: data.member.id });
+  assert.deepEqual((await h.req("GET", a.path, data.token)).data.board.self, { role: "admin", id: data.member.id, planAdmin: true });
   const ownerBoard = (await h.req("GET", a.path, a.token)).data.board;
   assert.equal(ownerBoard.members.length, 2); assert.ok(!("joinInvite" in ownerBoard));
   assert.equal((await h.req("POST", a.path + "/join-invite", data.token, { revision: 3 })).status, 403);
@@ -159,7 +224,7 @@ test("seven personal presets and custom appearance persist only for the authenti
   const view = async (token) => (await h.req("GET", a.path, token)).data.board;
   assert.deepEqual((await view(member)).appearance, appearance);
   assert.equal((await view(a.token)).appearance, undefined);
-  for (const m of (await view(a.token)).members) assert.deepEqual(Object.keys(m).sort(), ["id", "name"]);
+  for (const m of (await view(a.token)).members) assert.deepEqual(Object.keys(m).sort(), m.id === (await view(a.token)).ownerId ? ["id", "name", "planAdmin"] : ["id", "name", "planAdmin", "role"]);
   const custom = { ...appearance, ink: "#223344", paper: "#f9fafb", fontSize: 20 };
   assert.equal((await h.req("PATCH", target, member, { appearance: custom, revision: 2 })).status, 200);
   assert.deepEqual((await view(member)).appearance, custom);
@@ -264,7 +329,7 @@ test("independent team credentials accept arbitrary input, enforce team uniquene
 });
 
 test("owner can appoint or revoke monthly planners; members keep only their own linked weekly plan and audited revisions", async () => {
-  const h = harness(), a = await h.create();
+  const h = harness({ onlyOwner: true }), a = await h.create();
   const memberA = (await h.req("POST", a.path + "/members", a.token, { revision: 1, name: "甲" })).data;
   const memberB = (await h.req("POST", a.path + "/members", a.token, { revision: 2, name: "乙" })).data;
   const plan = (token, kind, data) => h.req("PUT", a.path + "/plans/" + kind, token, data);
@@ -302,8 +367,9 @@ test("owner can appoint or revoke monthly planners; members keep only their own 
 test("team creator can edit both team plans without granting themself an administrator role", async () => {
   const h = harness(), a = await h.create();
   const board = (await h.req("GET", a.path, a.token)).data.board;
-  assert.equal(board.self.planAdmin, undefined);
+  await h.req("POST", a.path + "/members", a.token, { revision:1, name:"备选" });
   const path = a.path + "/members/" + board.self.id + "/role";
+  assert.equal((await h.req("PATCH", path, a.token, { role:"member", revision:2 })).status,200);
   const period = { month: "2026-12", week: "2026-11-30" };
   const request = a.path + "/plans";
   const flags = (await h.req("GET", request + "?month=" + period.month + "&week=" + period.week, a.token)).data;
@@ -312,15 +378,12 @@ test("team creator can edit both team plans without granting themself an adminis
   assert.equal((await h.req("PUT", request + "/monthly", a.token, { ...period, title: "月", body: "目标", revision: 0 })).status, 200);
   assert.equal((await h.req("PUT", request + "/team-weekly", a.token,
     { ...period, title: "周", body: "目标", revision: 0, monthRevision: 1 })).status, 200);
-  assert.deepEqual((await h.req("PATCH", path, a.token, { role: "admin", revision: 3 })).data,
-    { role: "owner", planAdmin: true, revision: 4 });
-  assert.equal((await h.req("PATCH", path, a.token, { role: "member", revision: 4 })).status, 200);
   assert.equal((await h.req("PUT", request + "/monthly", a.token, { ...period, title: "月", body: "更新", revision: 1 })).status, 200);
   assert.equal((await h.req("GET", a.path, a.token)).data.board.self.role, "owner");
 });
 
 test("team weekly, personal weekly and monthly titles and histories stay separate and compatible", async () => {
-  const h = harness(), a = await h.create(), other = await h.create();
+  const h = harness({ onlyOwner: true }), a = await h.create(), other = await h.create();
   const member = (await h.req("POST", a.path + "/members", a.token, { revision: 1, name: "甲" })).data;
   const path = a.path + "/plans", period = { month: "2026-12", week: "2026-11-30" };
   const periodQuery = "?month=2026-12&week=2026-11-30";

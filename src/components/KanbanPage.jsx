@@ -18,6 +18,7 @@ const PREFIX = "gulong:kanban:v1:";
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const TOKEN = /^kb_[A-Za-z0-9_-]{43}$/;
 const JOIN_TOKEN = /^ki_[A-Za-z0-9_-]{43}$/;
+const RECOVERY_TOKEN = /^kr_[A-Za-z0-9_-]{43}$/;
 const BOARD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const roleName = role => role === "owner" ? "创建者" : role === "admin" ? "管理员" : "成员";
 const sessionKey = (id, role) => id + ":" + (role === "owner" ? "owner" : "member");
@@ -58,10 +59,12 @@ function startSession() {
   const fragment = new URLSearchParams(window.location.hash.slice(1));
   const fromHash = explicit && fragment.get("invite");
   const fromJoin = explicit && fragment.get("join");
+  const recovery = (explicit && fragment.get("recovery")) || read(id + ":recovery", true) || "";
   const pending = TOKEN.test(fromHash || "") ? fromHash : read(id + ":pending", true) || "";
   const token = [read(id + ":owner"), pending, read(id + ":member")].find(t => TOKEN.test(t || "")) || "";
   const join = JOIN_TOKEN.test(fromJoin || "") ? fromJoin : read(id + ":join", true) || "";
-  return { id, token, pending: TOKEN.test(pending) ? pending : "", join: JOIN_TOKEN.test(join) ? join : "" };
+  return { id, token, pending: TOKEN.test(pending) ? pending : "", join: JOIN_TOKEN.test(join) ? join : "",
+    recovery: RECOVERY_TOKEN.test(recovery) ? recovery : "" };
 }
 function cleanLocation(id) {
   window.history.replaceState(window.history.state, "", viewUrl(id, currentView()));
@@ -208,7 +211,25 @@ function ShareCode({ share }) {
     <p role="status">{copy}</p>
   </section>;
 }
-function TeamPanel({ board, invite, add, issue, myAccess, credentials, roleChange, signOut, busy }) {
+function RecoverySettings({ board, reset, busy }) {
+  const roster = [...board.members.filter(m => m.id === board.ownerId), ...board.members.filter(m => m.id !== board.ownerId)];
+  const [target, setTarget] = useState("");
+  return <section className="kb-form kb-join-option">
+    <h3>账号找回</h3>
+    <p className="kb-hint">管理员：{roster.filter(m => m.planAdmin).map(m => m.name).join("、")}。每个团队最多两位。</p>
+    {board.self.planAdmin && <form className="kb-form" onSubmit={e => {
+      e.preventDefault(); if (target) reset(target);
+    }}>
+      <label>选择要重置的成员<select required value={target} onChange={e => setTarget(e.target.value)}>
+        <option value="">请选择团队成员</option>
+        {roster.map(m => <option key={m.id} value={m.id}>{m.name}{m.id === board.self.id ? "（我）" : ""}</option>)}
+      </select></label>
+      <p className="kb-hint">一次性链接仅发给本人，1 小时内有效。重新生成会作废上一个链接。</p>
+      <button className="kb-secondary" disabled={busy || !target}>生成重置邀请</button>
+    </form>}
+  </section>;
+}
+function TeamPanel({ board, invite, add, issue, myAccess, credentials, roleChange, signOut, startReset, busy }) {
   const [name, setName] = useState("");
   return <>
     <ul className="kb-roster">{board.members.map(m => <li key={m.id}><User /><span>{m.name}</span>
@@ -232,6 +253,7 @@ function TeamPanel({ board, invite, add, issue, myAccess, credentials, roleChang
       <button type="button" className="kb-secondary" onClick={credentials}>登录账号设置</button>
       {board.self.username && <button type="button" className="kb-secondary" onClick={signOut}>退出团队登录</button>}
     </div>
+    <RecoverySettings board={board} reset={startReset} busy={busy} />
     {invite && <ShareCode key={invite.link} share={invite} />}
   </>;
 }
@@ -244,7 +266,7 @@ function parseBoardAddress(value) {
     return BOARD_ID.test(id || "") ? id : "";
   } catch { return ""; }
 }
-function LoginPanel({ boardId, submit, busy }) {
+function LoginPanel({ boardId, submit, forgot, busy }) {
   const [address, setAddress] = useState(boardId || "");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -255,7 +277,39 @@ function LoginPanel({ boardId, submit, busy }) {
     <label>登录用户名<input required autoComplete="username" value={username} onChange={e => setUsername(e.target.value)} /></label>
     <label>登录密码<input required type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} /></label>
     {address && !id && <p className="kb-hint">请输入有效的团队看板地址或 ID。</p>}
-    <div className="kb-actions"><button className="kb-primary" disabled={busy || !id || !username || !password}>{busy ? "正在登录…" : "登录团队"}</button></div>
+    <div className="kb-actions">
+      <button type="button" className="kb-link" disabled={busy} onClick={forgot}>忘记账号或密码？</button>
+      <button className="kb-primary" disabled={busy || !id || !username || !password}>{busy ? "正在登录…" : "登录团队"}</button>
+    </div>
+  </form>;
+}
+function ResetLoginPanel({ submit, busy, cancel }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [repeat, setRepeat] = useState("");
+  const valid = Boolean(username && password && password === repeat);
+  return <form className="kb-form" onSubmit={e => { e.preventDefault(); if (valid) submit({ username, password }); }}>
+    <p className="kb-hint">请为你原来的团队身份设置新用户名和密码。完成后旧密码、登录会话和个人访问链接将失效，任务和历史不受影响。</p>
+    <label>新登录用户名<input required autoComplete="off" value={username} onChange={e => setUsername(e.target.value)} /></label>
+    <label>新登录密码<input required type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} /></label>
+    <label>确认新密码<input required type="password" autoComplete="new-password" value={repeat} onChange={e => setRepeat(e.target.value)} /></label>
+    {repeat && password !== repeat && <p className="kb-hint">两次输入的密码不一致。</p>}
+    <div className="kb-actions">
+      <button type="button" className="kb-secondary" onClick={cancel} disabled={busy}>取消</button>
+      <button className="kb-primary" disabled={busy || !valid}>确认重置</button>
+    </div>
+  </form>;
+}
+function ReplaceAdminPanel({ board, target, submit, busy, cancel }) {
+  const [replace, setReplace] = useState("");
+  return <form className="kb-form" onSubmit={e => { e.preventDefault(); if (replace) submit(replace); }}>
+    <p className="kb-hint">已有两位管理员。请选择由「{target.name}」接替哪一位。原管理员未使用的重置邀请也将作废。</p>
+    <label>被替换的管理员<select required value={replace} onChange={e => setReplace(e.target.value)}>
+      <option value="">请选择现任管理员</option>
+      {board.members.filter(m => m.planAdmin).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+    </select></label>
+    <div className="kb-actions"><button type="button" className="kb-secondary" onClick={cancel} disabled={busy}>取消</button>
+      <button className="kb-primary" disabled={busy || !replace}>确认替换</button></div>
   </form>;
 }
 function CredentialsPanel({ board, submit, busy }) {
@@ -371,7 +425,10 @@ export default function KanbanPage() {
     if (session.join && window.location.hash && keep(session.id + ":join", session.join, true)) cleanLocation(session.id);
   }, [session.id, session.join]);
   useEffect(() => {
-    if (!session.id || !session.token) return;
+    if (session.recovery && window.location.hash && keep(session.id + ":recovery", session.recovery, true)) cleanLocation(session.id);
+  }, [session.id, session.recovery]);
+  useEffect(() => {
+    if (!session.id || !session.token || session.recovery) return;
     const ctrl = new AbortController();
     if (session.pending && window.location.hash && keep(session.id + ":pending", session.pending, true)) cleanLocation(session.id);
     let inFlight = false;
@@ -447,6 +504,24 @@ export default function KanbanPage() {
     setBoard(null); select(""); setChecked({}); setConnection(""); setWarning("");
     setSession({ id:session.id, token:"", pending:"" }); open({ type:"login" });
   };
+  const clearRecovery = () => {
+    try { window.sessionStorage.removeItem(PREFIX + session.id + ":recovery"); } catch {}
+    cleanLocation(session.id);
+  };
+  const cancelRecovery = () => {
+    clearRecovery(); setSession({ ...session, recovery: "" }); setNotice("");
+  };
+  const resetLogin = fields => perform(async () => {
+    const result = await request(base(session.id) + "/account-recovery/redeem", session.recovery, { method:"POST", data:fields });
+    if (result.boardId !== session.id || !TOKEN.test(result.token)) throw new Error("Invalid recovery response");
+    for (const role of ["owner", "member"]) {
+      try { window.localStorage.removeItem(PREFIX + sessionKey(session.id, role)); } catch {}
+    }
+    clearRecovery(); removePending(session.id); removeJoin(session.id);
+    setBoard(null); select(""); setChecked({}); setConnection("");
+    setSession({ id: session.id, token: result.token, pending:"" });
+    close();
+  });
   const makeTeam = fields => perform(async () => {
     // Do not create an unrecoverable anonymous owner if persistence is unavailable.
     if (!keep("storage-check", "ok")) { setNotice("请先允许本站点保存浏览器数据，再创建团队。"); return; }
@@ -579,15 +654,23 @@ export default function KanbanPage() {
         {!list.length && <p className="kb-empty">{loading ? "正在整理任务…" : board ? "暂无" + name + "任务" : "暂无任务"}</p>}</div>
       </section>;
     })}</section>}</main></div>
-    {!modal && session.join && !session.token && <Modal title="加入敏捷看板团队" busy={busy}
+    {!modal && session.recovery && <Modal title="重设团队登录账号" busy={busy} onClose={cancelRecovery}>
+      {alert}<ResetLoginPanel busy={busy} submit={resetLogin} cancel={cancelRecovery} />
+    </Modal>}
+    {!modal && !session.recovery && session.join && !session.token && <Modal title="加入敏捷看板团队" busy={busy}
       onClose={() => { removeJoin(session.id); cleanLocation(session.id); setSession({ ...session, join: "" }); setNotice(""); }}>
       {alert}<JoinTeam busy={busy} submit={joinTeam} />
     </Modal>}
-    {modal && <Modal key={modal.type} busy={busy} title={{create:"创建团队",login:"团队登录",credentials:"登录账号设置",team:"团队管理",theme:"看板外观",history:"历史记录",historical:"历史任务详情",detail:"任务详情",memberAccess:"已加入 · 团队看板",editor:modal.task ? "编辑任务" : "新建任务"}[modal.type]}
+    {modal && <Modal key={modal.type} busy={busy} title={{create:"创建团队",login:"团队登录",forgot:"找回团队账号",replaceAdmin:"更换团队管理员",credentials:"登录账号设置",team:"团队管理",theme:"看板外观",history:"历史记录",historical:"历史任务详情",detail:"任务详情",memberAccess:"已加入 · 团队看板",editor:modal.task ? "编辑任务" : "新建任务"}[modal.type]}
       onClose={() => modal.type === "historical" ? open({ type: "history" }) : close()}>
       {alert}{connection && <p role="status" className="kb-hint">{connection}</p>}
       {modal.type === "create" && <CreateTeam busy={busy} submit={makeTeam} />}
-      {modal.type === "login" && <LoginPanel boardId={session.id} submit={login} busy={busy} />}
+      {modal.type === "login" && <LoginPanel boardId={session.id} submit={login} forgot={() => open({ type:"forgot" })} busy={busy} />}
+      {modal.type === "forgot" && <div className="kb-form">
+        <p>请联系本团队管理员，在「团队管理 → 账号找回」为你生成一次性重置链接或二维码。</p>
+        <p className="kb-hint">打开链接后自行设置新用户名和密码，不需要提供旧密码。请勿转发链接。</p>
+        <button type="button" className="kb-secondary" onClick={() => open({ type:"login" })}>返回团队登录</button>
+      </div>}
       {modal.type === "memberAccess" && <ShareCode share={modal.share} />}
       {board && <>
         {modal.type === "detail" && (liveDetail ? <TaskDetails board={board} task={liveDetail} onEdit={() => open({ type:"editor", task: liveDetail, revision: board.revision })} /> : <p>任务已不存在。</p>)}
@@ -595,7 +678,16 @@ export default function KanbanPage() {
           onSave={(fields, revision) => Object.keys(fields).length ? write(modal.task ? "/tasks/" + enc(modal.task.id) : "/tasks", modal.task ? "PATCH" : "POST", fields, revision, close) : close()} />}
         {modal.type === "team" && <TeamPanel board={board} busy={busy} invite={invite}
           credentials={() => open({ type:"credentials" })} signOut={signOut}
-          roleChange={(memberId, role) => write("/members/" + enc(memberId) + "/role", "PATCH", { role }, board.revision)}
+          startReset={memberId => write("/members/" + enc(memberId) + "/recovery-invite", "POST", {}, board.revision, res => {
+            if (!RECOVERY_TOKEN.test(res.token)) return;
+            setInvite({ title:res.member.name + "的账号重置邀请", note:"1 小时内有效，仅可使用一次。请私下发给该成员本人。",
+              label:"重置邀请链接", qrLabel:"账号重置二维码", link:shareUrl(board.id, "recovery", res.token) });
+          })}
+          roleChange={(memberId, role) => {
+            const target = board.members.find(m => m.id === memberId);
+            if (role === "admin" && board.members.filter(m => m.planAdmin).length >= 2 && target) open({ type:"replaceAdmin", target });
+            else void write("/members/" + enc(memberId) + "/role", "PATCH", { role }, board.revision);
+          }}
           myAccess={() => setInvite(memberShare(board.id, session.token))}
           issue={() => write("/join-invite", "POST", {}, board.revision, res => {
             setInvite({ title:"团队邀请已生成", note:"持有此邀请的人可填写自己的姓名加入团队，请只发给预期成员。",
@@ -606,6 +698,9 @@ export default function KanbanPage() {
               label:"邀请链接", qrLabel:"成员专属邀请二维码", link:shareUrl(board.id, "invite", res.token) });
           })} />}
         {modal.type === "credentials" && <CredentialsPanel board={board} submit={saveCredentials} busy={busy} />}
+        {modal.type === "replaceAdmin" && <ReplaceAdminPanel board={board} target={modal.target} busy={busy}
+          cancel={() => open({ type:"team" })} submit={replaceMemberId => write("/members/" + enc(modal.target.id) + "/role",
+            "PATCH", { role:"admin", replaceMemberId }, board.revision, () => open({ type:"team" }))} />}
         {modal.type === "theme" && <ThemePanel theme={theme} busy={busy} preview={preview} save={saveAppearance} status={appearanceStatus} />}
         {modal.type === "history" && <HistoryPanel session={session} board={board} filter={historyFilter} update={setHistoryFilter} openTask={task => open({ type:"historical", task })} />}
         {modal.type === "historical" && <><TaskDetails board={board} task={modal.task} readonly /><div className="kb-actions"><button type="button" className="kb-secondary" onClick={() => open({ type:"history" })}>返回历史记录</button></div></>}

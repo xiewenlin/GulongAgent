@@ -22,7 +22,14 @@ const derive = async (password, salt) => {
 const userKey = (username) => digest("login:" + JSON.stringify(username));
 const hasToken = (member, hash) => member.tokenHash === hash || member.login?.tokenHash === hash;
 const membership = (hash) => ({ $or: [{ "members.tokenHash": hash }, { "members.login.tokenHash": hash }] });
-const hasAdminGrant = member => member.role === "admin" || (member.role === "owner" && member.planAdmin === true);
+const recoveryHash = token => digest("recovery:" + token);
+const administratorIds = board => {
+  const roster = [...board.members.filter(m => m.role === "owner"), ...board.members.filter(m => m.role !== "owner")];
+  return (Array.isArray(board.administratorIds) ? [...new Set(board.administratorIds)].filter(id => roster.some(m => m.id === id))
+    : roster.map(m => m.id)).slice(0, 2);
+};
+const hasAdminGrant = (member, board) => administratorIds(board).includes(member.id);
+const effectiveMember = (m, board) => ({ ...m, role: m.role === "owner" ? "owner" : hasAdminGrant(m, board) ? "admin" : "member" });
 const canEditTeamPlans = member => member.role === "owner" || member.role === "admin";
 class BoardError extends Error {
   constructor(code, message, status = 400) { super(message); Object.assign(this, { code, status }); }
@@ -46,10 +53,11 @@ function boardView(board, self) {
   return {
     id: board._id, teamName: board.teamName, revision: board.revision, theme: board.theme,
     ownerId: board.members.find(m => m.role === "owner")?.id,
-    members: board.members.map(m => ({ ...publicMember(m), ...(m.role === "admin" ? { role: "admin" } : {}),
-      ...(hasAdminGrant(m) ? { planAdmin: true } : {}) })),
+    administratorIds: administratorIds(board),
+    members: board.members.map(m => ({ ...publicMember(m), ...(effectiveMember(m, board).role === "admin" ? { role: "admin" } : {}),
+      ...(hasAdminGrant(m, board) ? { planAdmin: true } : {}) })),
     tasks: board.tasks.map(taskWithProgress), self: { id: self.id, role: self.role,
-      ...(hasAdminGrant(self) ? { planAdmin: true } : {}), ...(self.login ? { username: self.login.username } : {}) },
+      ...(hasAdminGrant(self, board) ? { planAdmin: true } : {}), ...(self.login ? { username: self.login.username } : {}) },
     ...(appearance ? { appearance } : {}),
   };
 }
@@ -189,7 +197,7 @@ export function registerKanbanRoutes(app, deps = {}) {
     const board = await boards.findOne({ _id: scope.id, ...membership(scope.tokenHash) }, { session });
     const self = board?.members.find((m) => hasToken(m, scope.tokenHash));
     if (!self) notFound();
-    return { board, self, boards };
+    return { board, self: effectiveMember(self, board), boards };
   }
   route("post", "", async (c) => {
     const input = await readJson(c);
@@ -245,18 +253,26 @@ export function registerKanbanRoutes(app, deps = {}) {
       }
       const account = { username, key, salt, verifier: verifier.toString("hex"), tokenHash: digest(token) };
       const result = await boards.updateOne({ _id: board._id, revision: board.revision, ...membership(scope.tokenHash) },
-        { $set: { members: board.members.map(m => m.id === latest.id ? { ...m, login: account } : m), revision: board.revision + 1 } }, { session });
+        { $set: { members: board.members.map(m => m.id === latest.id ? { ...m, login: account, recoveryInvite: null } : m), revision: board.revision + 1 } }, { session });
       if (result.matchedCount !== 1) conflict();
     });
     return c.json({ username, token });
   });
-  async function mutation(c, { owner = false, event = false, status = 200 } = {}, change) {
+  async function mutation(c, { owner = false, recovery = false, event = false, status = 200 } = {}, change) {
     const scope = identity(c), input = await readJson(c);
     if (!Number.isSafeInteger(input?.revision) || input.revision < 1) fail("INVALID_REVISION", "必须带上当前看板版本");
-    const allowed = ({ self }) => { if (owner && self.role !== "owner") fail("OWNER_REQUIRED", "只有团队创建者可以进行此操作", 403); };
+    const allowed = ({ board, self }) => {
+      if (owner && self.role !== "owner") fail("OWNER_REQUIRED", "只有团队创建者可以进行此操作", 403);
+      if (recovery && !hasAdminGrant(self, board)) fail("RECOVERY_ADMIN_REQUIRED", "只有团队管理员可以发送账号重置邀请", 403);
+    };
     // Authenticate before creating/charging a throttle bucket or provisioning storage.
-    allowed(await read(scope));
-    await limit("write:" + scope.id, 120);
+    const initial = await read(scope);
+    allowed(initial);
+    if (recovery) {
+      if (initial.board.revision !== input.revision) conflict();
+      await limit("recovery:" + scope.id, 8);
+      await limit("recovery-global", 120);
+    } else await limit("write:" + scope.id, 120);
     const events = event ? await journal() : undefined;
     const result = await transact(async (session) => {
       const ctx = await read(scope, session);
@@ -265,11 +281,14 @@ export function registerKanbanRoutes(app, deps = {}) {
       if (board.revision !== input.revision) conflict();
       const revision = board.revision + 1;
       const at = new Date(Math.max(now().getTime(), board.updatedAt.getTime()));
-      const { set, response, task, eventTasks } = change(input, board, at);
+      const { set, response, task, eventTasks, recoveryAudit } = change(input, board, at, ctx.self);
       if (!set) return { ...response, revision: board.revision };
       const updated = await boards.updateOne({ _id: board._id, revision: board.revision, ...membership(scope.tokenHash) },
         { $set: { ...set, updatedAt: at, revision } }, { session });
       if (updated.matchedCount !== 1) conflict();
+      if (recoveryAudit) await (await collection("kanbanRecoveryEvents")).insertOne({
+        _id: board._id + ":" + revision, boardId: board._id, revision, actorId: ctx.self.id, at, ...recoveryAudit,
+      }, { session });
       if (task) {
         const assigneeName = board.members.find((m) => m.id === task.assigneeId)?.name || "";
         await events.insertOne({ _id: board._id + ":" + revision, boardId: board._id, taskId: task.id, revision, at, task: { ...task, assigneeName } }, { session });
@@ -286,6 +305,48 @@ export function registerKanbanRoutes(app, deps = {}) {
     });
     return c.json(result, status);
   }
+  route("post", "/:id/members/:memberId/recovery-invite", (c) => mutation(c, { recovery: true, status: 201 }, (body, board, at, issuer) => {
+    fields(body, ["revision"]);
+    const target = board.members.find(m => m.id === c.req.param("memberId"));
+    if (!target) fail("INVALID_RECOVERY_MEMBER", "该成员不属于本团队", 404);
+    const token = "kr_" + randomBytes(32).toString("base64url"), expiresAt = now().getTime() + 60 * 60_000;
+    const recoveryInvite = { tokenHash: recoveryHash(token), expiresAt, issuerId: issuer.id };
+    return { set: { members: board.members.map(m => m.id === target.id ? { ...m, recoveryInvite } : m) },
+      response: { token, expiresAt, member: publicMember(target) },
+      recoveryAudit: { action: "recovery_invite_issued", targetMemberId: target.id } };
+  }));
+  route("post", "/:id/account-recovery/redeem", async c => {
+    const id = c.req.param("id"), proof = /^Bearer (kr_[A-Za-z0-9_-]{43})$/.exec(c.req.header("authorization") || "");
+    const invalid = () => fail("RECOVERY_INVITE_INVALID", "重置邀请无效、已使用或已过期，请向管理员索取新的邀请", 404);
+    if (!ID.test(id || "") || !proof) invalid();
+    const hash = recoveryHash(proof[1]), boards = await collection("kanbanBoards");
+    const getTarget = async session => {
+      const board = await boards.findOne({ _id: id }, { session });
+      const target = board?.members.find(m => m.recoveryInvite?.tokenHash === hash);
+      if (!target || !(target.recoveryInvite.expiresAt > now().getTime()) || !administratorIds(board).includes(target.recoveryInvite.issuerId)) invalid();
+      return { board, target };
+    };
+    const { username, password } = loginFields(await readJson(c));
+    await getTarget();
+    await limit("recovery-redeem:" + id, 20);
+    await limit("recovery-redeem-global", 180);
+    const key = userKey(username), salt = randomBytes(16).toString("hex");
+    const { verifier, token } = await derive(password, salt);
+    await transact(async session => {
+      const { board, target } = await getTarget(session);
+      if (board.members.some(m => m.id !== target.id && m.login?.key === key)) fail("USERNAME_TAKEN", "该用户名已被本团队的其他成员使用", 409);
+      const at = new Date(Math.max(+now(), +board.updatedAt)), revision = board.revision + 1;
+      const login = { username, key, salt, verifier: verifier.toString("hex"), tokenHash: digest(token) };
+      const members = board.members.map(m => m.id === target.id ? { ...m, tokenHash: null, recoveryInvite: null, login }
+        : m.recoveryInvite?.issuerId === target.id ? { ...m, recoveryInvite: null } : m);
+      const saved = await boards.updateOne({ _id: id, revision: board.revision },
+        { $set: { members, revision, updatedAt: at } }, { session });
+      if (saved.matchedCount !== 1) conflict();
+      await (await collection("kanbanRecoveryEvents")).insertOne({ _id: id + ":" + revision, boardId: id, revision, at,
+        action: "credentials_reset", actorId: target.id, targetMemberId: target.id, issuerId: target.recoveryInvite.issuerId }, { session });
+    });
+    return c.json({ boardId: id, token });
+  });
   route("post", "/:id/members", (c) => mutation(c, { owner: true, status: 201 }, (body, board) => {
     fields(body, ["name", "revision"]);
     const { token, member } = newMember(board, text(body.name, 40, "成员姓名"));
@@ -327,20 +388,24 @@ export function registerKanbanRoutes(app, deps = {}) {
     return c.json(result, 201);
   });
   route("patch", "/:id/members/:memberId/role", (c) => mutation(c, { owner: true }, (body, board) => {
-    fields(body, ["revision", "role"]);
+    fields(body, ["revision", "role", "replaceMemberId"]);
     if (!["member", "admin"].includes(body.role)) fail("INVALID_ROLE", "请选择普通成员或管理员");
     const member = board.members.find(m => m.id === c.req.param("memberId"));
     if (!member) fail("MEMBER_ROLE_UNAVAILABLE", "没有找到该团队成员", 404);
-    if (member.role === "owner") {
-      const planAdmin = body.role === "admin";
-      if (planAdmin === hasAdminGrant(member)) return { response: { role: "owner", planAdmin } };
-      // Self-appointment adds a planning permission; it never replaces or transfers ownership.
-      return { set: { members: board.members.map(m => m.id === member.id ? { ...m, planAdmin } : m) },
-        response: { role: "owner", planAdmin } };
+    const current = administratorIds(board), add = body.role === "admin";
+    const response = { role: member.role === "owner" ? "owner" : body.role, planAdmin: add };
+    if (current.includes(member.id) === add && body.replaceMemberId === undefined) return { response };
+    let next = current.filter(id => id !== member.id);
+    if (body.replaceMemberId !== undefined) {
+      if (!add || current.includes(member.id) || !current.includes(body.replaceMemberId)) fail("INVALID_ROLE", "请选择一位现任管理员进行替换");
+      next = next.filter(id => id !== body.replaceMemberId);
     }
-    if (member.role === body.role) return { response: { role: member.role } };
-    return { set: { members: board.members.map(m => m.id === member.id ? { ...m, role: body.role } : m) },
-      response: { role: body.role } };
+    if (add) next.push(member.id);
+    if (next.length > 2) fail("ADMIN_LIMIT", "团队最多两位管理员，请先取消一位或选择替换", 409);
+    if (!next.length) fail("ADMIN_REQUIRED", "请至少保留一位管理员", 409);
+    return { set: { administratorIds: next, members: board.members.map(m =>
+      m.recoveryInvite && !next.includes(m.recoveryInvite.issuerId) ? { ...m, recoveryInvite: null } : m) },
+      response, recoveryAudit: { action: "administrators_changed", targetMemberId: member.id, previousAdministratorIds: current, administratorIds: next } };
   }));
   const planView = ({ month, week, title, body, revision, updatedAt, updatedBy, memberId, monthRevision }) =>
     ({ month, week, title: typeof title === "string" ? title : "", body, revision, updatedAt, updatedBy, memberId, monthRevision });
