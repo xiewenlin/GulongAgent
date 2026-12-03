@@ -7,6 +7,8 @@ const BASE = "/api/kanban/boards";
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const DAY = 86_400_000;
 const MAX_BODY = 16_384;
+const MAX_MONTH_ITEMS = 12;
+const MAX_MONTH_BODY = 256 * 1024;
 const THEME = { accent: "#ad4f2b", ink: "#382414", fontSize: 16 };
 const STATUSES = new Set(["todo", "doing", "done"]);
 const NEXT_LANE = new Map([["todo", "doing"], ["doing", "done"], ["done", "todo"]]);
@@ -132,10 +134,10 @@ function taskChanges(body, board, creating) {
   if (!Object.keys(result).length) fail("EMPTY_CHANGE", "没有要保存的任务字段");
   return result;
 }
-async function readJson(c) {
+async function readJson(c, maxBytes = MAX_BODY) {
   if (!/^application\/json(?:\s*;|$)/i.test(c.req.header("content-type") || "")) fail("INVALID_JSON", "请提交 JSON 数据", 415);
   const tooLarge = () => fail("PAYLOAD_TOO_LARGE", "提交内容过长", 413);
-  if (Number(c.req.header("content-length")) > MAX_BODY) tooLarge();
+  if (Number(c.req.header("content-length")) > maxBytes) tooLarge();
   // Also bound chunked or unlabelled requests before parsing or buffering the full body.
   const reader = c.req.raw.body?.getReader();
   if (!reader) fail("INVALID_JSON", "提交内容为空");
@@ -144,7 +146,7 @@ async function readJson(c) {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      if ((size += value.byteLength) > MAX_BODY) { void reader.cancel().catch(() => {}); tooLarge(); }
+      if ((size += value.byteLength) > maxBytes) { void reader.cancel().catch(() => {}); tooLarge(); }
       chunks.push(value);
     }
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size)));
@@ -407,8 +409,11 @@ export function registerKanbanRoutes(app, deps = {}) {
       m.recoveryInvite && !next.includes(m.recoveryInvite.issuerId) ? { ...m, recoveryInvite: null } : m) },
       response, recoveryAudit: { action: "administrators_changed", targetMemberId: member.id, previousAdministratorIds: current, administratorIds: next } };
   }));
-  const planView = ({ month, week, title, body, revision, updatedAt, updatedBy, memberId, monthRevision }) =>
-    ({ month, week, title: typeof title === "string" ? title : "", body, revision, updatedAt, updatedBy, memberId, monthRevision });
+  const planView = ({ month, week, title, body, items, revision, updatedAt, updatedBy, memberId, monthRevision }) => {
+    const first = { title: typeof title === "string" ? title : "", body };
+    return { month, week, ...first, revision, updatedAt, updatedBy, memberId, monthRevision,
+      ...(!week ? { items: items ?? [first] } : {}) };
+  };
   // Preserve the monthly and personal weekly keys for records already in use.
   const planKey = (id, month, week, teamWeekly = false) =>
     id + ":" + month + (week ? ":" + week : "") + (teamWeekly ? ":team" : "");
@@ -458,12 +463,25 @@ export function registerKanbanRoutes(app, deps = {}) {
   route("put", "/:id/plans/:kind", async (c) => {
     const scope = identity(c), kind = c.req.param("kind");
     if (!planKinds.has(kind)) fail("INVALID_PLAN", "未知的计划类型", 404);
-    const data = await readJson(c);
-    fields(data, ["month", "week", "title", "body", "revision", "monthRevision"]);
     const monthly = kind === "monthly", teamWeekly = kind === "team-weekly", personalWeekly = kind === "weekly";
+    const data = await readJson(c, monthly ? MAX_MONTH_BODY : MAX_BODY);
+    fields(data, ["month", "week", "title", "body", "revision", "monthRevision", ...(monthly ? ["items"] : [])]);
     const month = planMonth(data.month), week = monthly ? null : planWeek(data.week, month);
-    const title = Object.hasOwn(data, "title") ? text(data.title, 120, "计划标题") : undefined;
-    const body = text(data.body, 3000, "计划内容", false, true);
+    let items, title, body;
+    if (Object.hasOwn(data, "items")) {
+      if (Object.hasOwn(data, "title") || Object.hasOwn(data, "body") ||
+          !Array.isArray(data.items) || !data.items.length || data.items.length > MAX_MONTH_ITEMS) {
+        fail("INVALID_MONTH_ITEMS", "请填写 1–12 组月计划，每组包含标题和内容");
+      }
+      items = data.items.map((item, index) => {
+        fields(item, ["title", "body"]);
+        return { title: text(item.title, 120, "第 " + (index + 1) + " 组标题"),
+          body: text(item.body, 3000, "第 " + (index + 1) + " 组内容", false, true) };
+      });
+    } else {
+      title = Object.hasOwn(data, "title") ? text(data.title, 120, "计划标题") : undefined;
+      body = text(data.body, 3000, "计划内容", false, true);
+    }
     if (!Number.isSafeInteger(data.revision) || data.revision < 0) fail("INVALID_REVISION", "计划版本不正确");
     const allowed = self => {
       if (monthly && !canEditTeamPlans(self)) fail("PLAN_ADMIN_REQUIRED", "只有创建者和管理员可制定月计划", 403);
@@ -491,7 +509,10 @@ export function registerKanbanRoutes(app, deps = {}) {
       }
       const previous = personalWeekly ? stored?.entries.find(entry => entry.memberId === self.id) : stored;
       if ((previous?.revision ?? 0) !== data.revision) fail("PLAN_REVISION_CONFLICT", "计划已有更新，请重新查看后提交", 409);
-      const record = { month, week, title: title ?? previous?.title ?? "", body,
+      const first = items?.[0] ?? { title: title ?? previous?.title ?? "", body };
+      // Older clients edit only the first item; they must not discard the rest.
+      const record = { month, week, ...first,
+        ...(monthly ? { items: items ?? [first, ...(previous?.items?.slice(1) ?? [])] } : {}),
         revision: data.revision + 1, updatedAt: now().toISOString(),
         updatedBy: self.id, ...(personalWeekly ? { memberId: self.id } : {}), ...(monthly ? {} : { monthRevision }) };
       const saved = !personalWeekly ? record : { month, week, entries: [
@@ -525,7 +546,7 @@ export function registerKanbanRoutes(app, deps = {}) {
       .catch(error => { planHistoryIndex = undefined; throw error; });
     await planHistoryIndex;
     const rows = await events.find({ boardId: scope.id, planId, ...(memberId ? { memberId } : {}) })
-      .sort({ updatedAt: -1, _id: -1 }).limit(50).toArray();
+      .sort({ updatedAt: -1, _id: -1 }).limit(kind === "monthly" ? 20 : 50).toArray();
     return c.json({ records: rows.map(planView) });
   });
   route("patch", "/:id/theme", (c) => mutation(c, { owner: true }, (body, board) => {

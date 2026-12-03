@@ -192,6 +192,11 @@
 .kb-plan-record { display: grid; gap: .24em; min-width: 0; }
 .kb-page .kb-plan-title { font-size: 1.02em; color: var(--kb-ink); overflow-wrap: anywhere; }
 .kb-plan-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.kb-month-items { display: grid; gap: .6em; list-style: decimal; padding-inline-start: 1.55em; margin-block: .15em; }
+.kb-month-items > li::marker { color: var(--kb-muted); font-weight: 600; }
+.kb-month-fieldset { display: grid; min-width: 0; gap: .6em; padding: .65em; border: 1px solid var(--kb-line); border-radius: 8px; }
+.kb-month-fieldset legend { padding-inline: .3em; font-weight: 600; }
+.kb-month-fieldset .kb-link { justify-self: start; }
 .kb-member-plans { display: grid; min-width: 0; gap: .3em; border-top: 1px solid var(--kb-line); padding-top: .65em; margin-top: .25em; }
 .kb-member-plans .kb-plan-head h4 { margin-right: auto; font-size: 1em; }
 .kb-member-plans > .kb-hint { margin: 0; }

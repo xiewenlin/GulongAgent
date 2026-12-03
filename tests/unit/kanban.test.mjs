@@ -382,6 +382,41 @@ test("team creator can edit both team plans without granting themself an adminis
   assert.equal((await h.req("GET", a.path, a.token)).data.board.self.role, "owner");
 });
 
+test("monthly plans save bounded ordered groups and preserve their history and legacy writers", async () => {
+  const h = harness({ onlyOwner:true }), a = await h.create(), other = await h.create();
+  const visitor = (await h.req("POST", a.path + "/members", a.token, { revision: 1, name: "成员" })).data;
+  const url = a.path + "/plans";
+  const month = "2026-12", week = "2026-11-30", period = "?month=" + month + "&week=" + week;
+  const save = (fields, token = a.token) => h.req("PUT", url + "/monthly", token, { month, ...fields });
+  const legacy = await save({ title:"旧标题", body:"旧正文", revision:0 });
+  assert.equal(legacy.status,200);
+  delete h.collections.kanbanPlans.get(a.id + ":" + month).items;
+  delete h.collections.kanbanPlanEvents.get(a.id + ":" + month + ":team:1").items;
+  assert.deepEqual((await h.req("GET",url+period,visitor.token)).data.monthly.items,[{title:"旧标题",body:"旧正文"}]);
+  const items = [{ title:"第一组", body:"内容\n第二行" }, { title:"第二组", body:"正文" }, {title:"第三组",body:"详细".repeat(1400)}];
+  assert.equal((await save({items,revision:1},other.token)).status,404);
+  assert.equal((await save({items,revision:1},visitor.token)).status,403);
+  for (const input of [[], Array(13).fill(items[0]), [{title:"缺正文"}], [{...items[0],extra:true}]]) {
+    assert.equal((await save({items:input,revision:1})).status,400);
+  }
+  assert.equal((await save({items,body:"混合",revision:1})).status,400);
+  const multi = await save({items,revision:1});
+  assert.deepEqual(multi.data.plan.items,items);
+  assert.equal(multi.data.plan.title,"第一组");
+  assert.equal((await save({items,revision:1})).status,409);
+  assert.equal((await h.req("PUT",url+"/team-weekly",a.token,{month,week,items,revision:0,monthRevision:2})).status,400);
+  const changed = await save({body:"旧版更新了第一组",revision:2});
+  assert.deepEqual(changed.data.plan.items,[{title:"第一组",body:"旧版更新了第一组"},...items.slice(1)]);
+  const large = Array.from({length:12}, (_,index)=>({title:"项目"+index,body:"内容".repeat(1450)}));
+  assert.equal((await save({items:large,revision:3})).status,200);
+  const history = (await h.req("GET",url+"/history?month="+month,a.token)).data.records;
+  assert.deepEqual(history.find(p=>p.revision===2).items,items);
+  assert.deepEqual(history.find(p=>p.revision===1).items,[{title:"旧标题",body:"旧正文"}]);
+  h.failJournal();
+  assert.equal((await save({items:[items[0]],revision:4})).status,503);
+  assert.deepEqual((await h.req("GET",url+period,a.token)).data.monthly.items,large);
+});
+
 test("team weekly, personal weekly and monthly titles and histories stay separate and compatible", async () => {
   const h = harness({ onlyOwner: true }), a = await h.create(), other = await h.create();
   const member = (await h.req("POST", a.path + "/members", a.token, { revision: 1, name: "甲" })).data;
