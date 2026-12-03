@@ -71,6 +71,7 @@
   font-size: calc(clamp(15px, 1.47vw, 22px) * var(--kb-scale)); font-weight: 600;
 }
 .kb-member-list { display: grid; gap: .65em; }
+.kb-member-count { margin-inline-start: .55em; color: var(--kb-muted); font-size: .78em; font-weight: 500; white-space: nowrap; }
 .kb-side-empty { padding: .45em .85em; color: var(--kb-muted); }
 .kb-main { display: flex; flex-direction: column; min-width: 0; padding: clamp(14px, 1.35vw, 22px) 1.02vw clamp(24px, 2.4vw, 38px) 1.8vw; }
 .kb-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; }
@@ -271,6 +272,7 @@
   .kb-side-inner, .kb-member-list { display: flex; gap: 8px; align-items: center; }
   .kb-side-inner { overflow-x: auto; padding: 3px 3px 7px; }
   .kb-page .kb-side-inner > h2, .kb-side-empty, .kb-filter.is-active::after { display: none; }
+  .kb-page .kb-side-inner > .kb-roster-heading { display: block; flex: none; margin: 0; padding: 0 .25em; border: 0; font-size: .85em; white-space: nowrap; }
   .kb-page .kb-filter { width: auto; flex: none; padding: .35em .65em; border: 1px solid var(--kb-line); font-size: 1em; gap: .4em; }
   .kb-plans-nav { margin-bottom: 0; }
   .kb-filter span { max-width: 9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

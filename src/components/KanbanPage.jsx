@@ -609,7 +609,7 @@ export default function KanbanPage() {
           e.preventDefault(); goView("plans");
         }}><ChartBar />团队计划</a>
       <button type="button" className={"kb-filter kb-all" + (!planning && !forMember ? " is-active" : "")} onClick={() => chooseMember("")} aria-pressed={!planning && !forMember}><SquaresFour />全员看板</button>
-      <h2>团队成员</h2><div className="kb-member-list">{(board?.members || []).map(m => <button type="button" key={m.id} onClick={() => chooseMember(m.id)} aria-pressed={!planning && m.id === selected}
+      <h2 className={board ? "kb-roster-heading" : undefined}>团队成员{board && <> <span className="kb-member-count">{board.members.length} 人</span></>}</h2><div className="kb-member-list">{(board?.members || []).map(m => <button type="button" key={m.id} onClick={() => chooseMember(m.id)} aria-pressed={!planning && m.id === selected}
         className={"kb-filter" + (!planning && m.id === selected ? " is-active" : "")}><User /><span>{m.name}</span></button>)}</div>
       {!board && <p className="kb-side-empty">{loading ? "正在载入…" : "尚未加入团队"}</p>}
     </div></aside>

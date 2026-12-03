@@ -7,8 +7,8 @@ const BASE = "/api/kanban/boards";
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const DAY = 86_400_000;
 const MAX_BODY = 16_384;
-const MAX_MONTH_ITEMS = 12;
-const MAX_MONTH_BODY = 256 * 1024;
+const MAX_TEAM_PLAN_ITEMS = 12;
+const MAX_TEAM_PLAN_BODY = 256 * 1024;
 const THEME = { accent: "#ad4f2b", ink: "#382414", fontSize: 16 };
 const STATUSES = new Set(["todo", "doing", "done"]);
 const NEXT_LANE = new Map([["todo", "doing"], ["doing", "done"], ["done", "todo"]]);
@@ -412,7 +412,7 @@ export function registerKanbanRoutes(app, deps = {}) {
   const planView = ({ month, week, title, body, items, revision, updatedAt, updatedBy, memberId, monthRevision }) => {
     const first = { title: typeof title === "string" ? title : "", body };
     return { month, week, ...first, revision, updatedAt, updatedBy, memberId, monthRevision,
-      ...(!week ? { items: items ?? [first] } : {}) };
+      ...(!memberId ? { items: items ?? [first] } : {}) };
   };
   // Preserve the monthly and personal weekly keys for records already in use.
   const planKey = (id, month, week, teamWeekly = false) =>
@@ -464,14 +464,14 @@ export function registerKanbanRoutes(app, deps = {}) {
     const scope = identity(c), kind = c.req.param("kind");
     if (!planKinds.has(kind)) fail("INVALID_PLAN", "未知的计划类型", 404);
     const monthly = kind === "monthly", teamWeekly = kind === "team-weekly", personalWeekly = kind === "weekly";
-    const data = await readJson(c, monthly ? MAX_MONTH_BODY : MAX_BODY);
-    fields(data, ["month", "week", "title", "body", "revision", "monthRevision", ...(monthly ? ["items"] : [])]);
+    const data = await readJson(c, personalWeekly ? MAX_BODY : MAX_TEAM_PLAN_BODY);
+    fields(data, ["month", "week", "title", "body", "revision", "monthRevision", ...(personalWeekly ? [] : ["items"])]);
     const month = planMonth(data.month), week = monthly ? null : planWeek(data.week, month);
     let items, title, body;
     if (Object.hasOwn(data, "items")) {
       if (Object.hasOwn(data, "title") || Object.hasOwn(data, "body") ||
-          !Array.isArray(data.items) || !data.items.length || data.items.length > MAX_MONTH_ITEMS) {
-        fail("INVALID_MONTH_ITEMS", "请填写 1–12 组月计划，每组包含标题和内容");
+          !Array.isArray(data.items) || !data.items.length || data.items.length > MAX_TEAM_PLAN_ITEMS) {
+        fail(monthly ? "INVALID_MONTH_ITEMS" : "INVALID_TEAM_WEEK_ITEMS", "请填写 1–12 组团队计划，每组包含标题和内容");
       }
       items = data.items.map((item, index) => {
         fields(item, ["title", "body"]);
@@ -512,7 +512,7 @@ export function registerKanbanRoutes(app, deps = {}) {
       const first = items?.[0] ?? { title: title ?? previous?.title ?? "", body };
       // Older clients edit only the first item; they must not discard the rest.
       const record = { month, week, ...first,
-        ...(monthly ? { items: items ?? [first, ...(previous?.items?.slice(1) ?? [])] } : {}),
+        ...(!personalWeekly ? { items: items ?? [first, ...(previous?.items?.slice(1) ?? [])] } : {}),
         revision: data.revision + 1, updatedAt: now().toISOString(),
         updatedBy: self.id, ...(personalWeekly ? { memberId: self.id } : {}), ...(monthly ? {} : { monthRevision }) };
       const saved = !personalWeekly ? record : { month, week, entries: [
@@ -546,7 +546,7 @@ export function registerKanbanRoutes(app, deps = {}) {
       .catch(error => { planHistoryIndex = undefined; throw error; });
     await planHistoryIndex;
     const rows = await events.find({ boardId: scope.id, planId, ...(memberId ? { memberId } : {}) })
-      .sort({ updatedAt: -1, _id: -1 }).limit(kind === "monthly" ? 20 : 50).toArray();
+      .sort({ updatedAt: -1, _id: -1 }).limit(kind === "weekly" ? 50 : 20).toArray();
     return c.json({ records: rows.map(planView) });
   });
   route("patch", "/:id/theme", (c) => mutation(c, { owner: true }, (body, board) => {

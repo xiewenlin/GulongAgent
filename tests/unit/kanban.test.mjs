@@ -404,7 +404,7 @@ test("monthly plans save bounded ordered groups and preserve their history and l
   assert.deepEqual(multi.data.plan.items,items);
   assert.equal(multi.data.plan.title,"第一组");
   assert.equal((await save({items,revision:1})).status,409);
-  assert.equal((await h.req("PUT",url+"/team-weekly",a.token,{month,week,items,revision:0,monthRevision:2})).status,400);
+  assert.equal((await h.req("PUT",url+"/weekly",a.token,{month,week,items,revision:0,monthRevision:2})).status,400);
   const changed = await save({body:"旧版更新了第一组",revision:2});
   assert.deepEqual(changed.data.plan.items,[{title:"第一组",body:"旧版更新了第一组"},...items.slice(1)]);
   const large = Array.from({length:12}, (_,index)=>({title:"项目"+index,body:"内容".repeat(1450)}));
@@ -415,6 +415,34 @@ test("monthly plans save bounded ordered groups and preserve their history and l
   h.failJournal();
   assert.equal((await save({items:[items[0]],revision:4})).status,503);
   assert.deepEqual((await h.req("GET",url+period,a.token)).data.monthly.items,large);
+});
+
+test("team week groups preserve order, old first-item writes, and independent weekly revisions", async () => {
+  const h = harness({ onlyOwner:true }), a = await h.create();
+  const viewer = (await h.req("POST", a.path + "/members", a.token, { name:"成员",revision:1 })).data;
+  const month = "2026-12", week = "2026-11-30";
+  const base = a.path + "/plans", query = "?month="+month+"&week="+week;
+  const save = (body, token = a.token) => h.req("PUT",base+"/team-weekly",token,{month,week,monthRevision:null,...body});
+  const old = {title:"周目标",body:"保留旧正文"};
+  assert.equal((await save({...old,revision:0})).status,200);
+  delete h.collections.kanbanPlans.get(a.id+":"+month+":"+week+":team").items;
+  const read = async () => (await h.req("GET",base+query,viewer.token)).data;
+  assert.deepEqual((await read()).teamWeekly.items,[old]);
+  const items = [old,{title:"交付",body:"完成发布"}];
+  assert.equal((await save({items,revision:1},viewer.token)).status,403);
+  assert.equal((await save({items:[],revision:1})).data.code,"INVALID_TEAM_WEEK_ITEMS");
+  assert.deepEqual((await save({items,revision:1})).data.plan.items,items);
+  assert.equal((await save({items,revision:1})).status,409);
+  assert.deepEqual((await save({body:"旧版本的改动",revision:2})).data.plan.items,[{...old,body:"旧版本的改动"},items[1]]);
+  const personal = await h.req("PUT",base+"/weekly",viewer.token,{month,week,title:"个人周计划",body:"不参与分组",revision:0,monthRevision:null});
+  assert.equal(personal.status,200); assert.equal(personal.data.plan.items,undefined);
+  const planned = await read();
+  assert.equal(planned.weekly.length,1); assert.equal(planned.monthly,null);
+  const history = (await h.req("GET",base+"/history"+query+"&kind=team-weekly",viewer.token)).data.records;
+  assert.deepEqual(history.find(x=>x.revision===2).items,items);
+  assert.equal((await h.req("PUT",base+"/monthly",a.token,{month,title:"月目标",body:"新发布",revision:0})).status,200);
+  assert.equal((await save({items,revision:3})).data.code,"PLAN_REVISION_CONFLICT");
+  assert.deepEqual((await save({items:[items[1]],revision:3,monthRevision:1})).data.plan.items,[items[1]]);
 });
 
 test("team weekly, personal weekly and monthly titles and histories stay separate and compatible", async () => {
