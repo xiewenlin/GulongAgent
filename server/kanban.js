@@ -7,8 +7,9 @@ const BASE = "/api/kanban/boards";
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const DAY = 86_400_000;
 const MAX_BODY = 16_384;
-const MAX_TEAM_PLAN_ITEMS = 12;
-const MAX_TEAM_PLAN_BODY = 256 * 1024;
+const MAX_TEAM_PLAN_ITEMS = 30;
+const MAX_TEAM_PLAN_BODY = 1200 * 1024;
+const MAX_TEAM_PLAN_HISTORY_BYTES = 3_800_000;
 const THEME = { accent: "#ad4f2b", ink: "#382414", fontSize: KANBAN_DEFAULT_FONT_SIZE };
 function teamTheme(board) {
   const theme = { ...THEME, ...board.theme };
@@ -480,7 +481,7 @@ export function registerKanbanRoutes(app, deps = {}) {
     if (Object.hasOwn(data, "items")) {
       if (Object.hasOwn(data, "title") || Object.hasOwn(data, "body") ||
           !Array.isArray(data.items) || !data.items.length || data.items.length > MAX_TEAM_PLAN_ITEMS) {
-        fail(monthly ? "INVALID_MONTH_ITEMS" : "INVALID_TEAM_WEEK_ITEMS", "请填写 1–12 组团队计划，每组包含标题和内容");
+        fail(monthly ? "INVALID_MONTH_ITEMS" : "INVALID_TEAM_WEEK_ITEMS", "请填写 1–30 组团队计划，每组包含标题和内容");
       }
       items = data.items.map((item, index) => {
         fields(item, ["title", "body"]);
@@ -556,7 +557,17 @@ export function registerKanbanRoutes(app, deps = {}) {
     await planHistoryIndex;
     const rows = await events.find({ boardId: scope.id, planId, ...(memberId ? { memberId } : {}) })
       .sort({ updatedAt: -1, _id: -1 }).limit(kind === "weekly" ? 50 : 20).toArray();
-    return c.json({ records: rows.map(planView) });
+    const records = [];
+    let bytes = 14; // {"records":[]} plus one byte per separator below
+    for (const row of rows) {
+      const record = planView(row);
+      bytes += Buffer.byteLength(JSON.stringify(record)) + 1;
+      // Large team plans must fit within the production response limit.
+      // Keep whole revisions in order; never truncate an item's text.
+      if (kind !== "weekly" && bytes > MAX_TEAM_PLAN_HISTORY_BYTES) break;
+      records.push(record);
+    }
+    return c.json({ records });
   });
   route("patch", "/:id/theme", (c) => mutation(c, { owner: true }, (body, board) => {
     fields(body, ["theme", "revision"]); fields(body.theme, ["accent", "ink", "fontSize"]);

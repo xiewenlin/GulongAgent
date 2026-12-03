@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import KanbanReport, { KanbanProgressCards } from "./KanbanReport.jsx";
 
 const DAY = 86_400_000;
-const MAX_TEAM_PLAN_ITEMS = 12;
+const MAX_TEAM_PLAN_ITEMS = 30;
 const iso = date => date.toISOString().slice(0, 10);
 const monday = date => new Date(date.getTime() - ((date.getUTCDay() + 6) % 7) * DAY);
 function weeksOf(month) {
@@ -205,7 +205,7 @@ export default function KanbanPlans({ board, today, call, refresh, openTask, Dia
       </form>
     </Dialog>}
     {activeHistory && <div className="kb-plan-edit">
-      <div className="kb-plan-head"><h3>{PLAN_LABELS[activeHistory.kind].history} · 最近 {activeHistory.kind === "weekly" ? 50 : 20} 条</h3>
+      <div className="kb-plan-head"><h3>{PLAN_LABELS[activeHistory.kind].history} · 最近 {activeHistory.rows.length} 条</h3>
         <button type="button" className="kb-link" onClick={() => setHistory(null)}>关闭历史</button></div>
       <ul className="kb-week-list">{activeHistory.rows.map(row => <li key={(row.memberId || "team") + ":" + row.revision}>
         <b>{name(row.updatedBy)} · 第 {row.revision} 版</b>

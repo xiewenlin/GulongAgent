@@ -412,7 +412,7 @@ test("monthly plans save bounded ordered groups and preserve their history and l
   const items = [{ title:"第一组", body:"内容\n第二行" }, { title:"第二组", body:"正文" }, {title:"第三组",body:"详细".repeat(1400)}];
   assert.equal((await save({items,revision:1},other.token)).status,404);
   assert.equal((await save({items,revision:1},visitor.token)).status,403);
-  for (const input of [[], Array(13).fill(items[0]), [{title:"缺正文"}], [{...items[0],extra:true}]]) {
+  for (const input of [[], Array(31).fill(items[0]), [{title:"缺正文"}], [{...items[0],extra:true}]]) {
     assert.equal((await save({items:input,revision:1})).status,400);
   }
   assert.equal((await save({items,body:"混合",revision:1})).status,400);
@@ -423,7 +423,7 @@ test("monthly plans save bounded ordered groups and preserve their history and l
   assert.equal((await h.req("PUT",url+"/weekly",a.token,{month,week,items,revision:0,monthRevision:2})).status,400);
   const changed = await save({body:"旧版更新了第一组",revision:2});
   assert.deepEqual(changed.data.plan.items,[{title:"第一组",body:"旧版更新了第一组"},...items.slice(1)]);
-  const large = Array.from({length:12}, (_,index)=>({title:"项目"+index,body:"内容".repeat(1450)}));
+  const large = Array.from({length:30}, (_,index)=>({title:"项目"+index,body:"内容".repeat(1450)}));
   assert.equal((await save({items:large,revision:3})).status,200);
   const history = (await h.req("GET",url+"/history?month="+month,a.token)).data.records;
   assert.deepEqual(history.find(p=>p.revision===2).items,items);
@@ -458,7 +458,9 @@ test("team week groups preserve order, old first-item writes, and independent we
   assert.deepEqual(history.find(x=>x.revision===2).items,items);
   assert.equal((await h.req("PUT",base+"/monthly",a.token,{month,title:"月目标",body:"新发布",revision:0})).status,200);
   assert.equal((await save({items,revision:3})).data.code,"PLAN_REVISION_CONFLICT");
-  assert.deepEqual((await save({items:[items[1]],revision:3,monthRevision:1})).data.plan.items,[items[1]]);
+  const thirty = Array.from({length:30}, (_,index)=>({title:"周计划 "+index,body:"内容"}));
+  assert.equal((await save({items:[...thirty,items[1]],revision:3,monthRevision:1})).status,400);
+  assert.deepEqual((await save({items:thirty,revision:3,monthRevision:1})).data.plan.items,thirty);
 });
 
 test("team weekly, personal weekly and monthly titles and histories stay separate and compatible", async () => {
