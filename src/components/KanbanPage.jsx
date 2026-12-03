@@ -107,15 +107,24 @@ async function request(url, token, { method = "GET", data, signal } = {}) {
   }
   return response.json();
 }
-function Modal({ title, children, onClose, busy }) {
+function Modal({ title, children, onClose, busy, className = "" }) {
   const ref = useRef(null);
   const label = useId();
   useEffect(() => {
     const el = ref.current;
     if (!el.open) el.showModal();
-    return () => { if (el.open) el.close(); };
-  }, []);
-  return <dialog ref={ref} className="kb-modal" aria-labelledby={label} onCancel={e => { e.preventDefault(); if (!busy) onClose(); }}>
+    const viewport = className === "kb-plan-dialog" ? window.visualViewport : null;
+    const sync = () => {
+      el.style.setProperty("--kb-visual-height", viewport.height + "px");
+      el.style.setProperty("--kb-visual-top", viewport.offsetTop + "px");
+    };
+    if (viewport) { sync(); viewport.addEventListener("resize", sync); viewport.addEventListener("scroll", sync); }
+    return () => {
+      if (viewport) { viewport.removeEventListener("resize", sync); viewport.removeEventListener("scroll", sync); }
+      if (el.open) el.close();
+    };
+  }, [className]);
+  return <dialog ref={ref} className={`kb-modal ${className}`} aria-labelledby={label} onCancel={e => { e.preventDefault(); if (!busy) onClose(); }}>
     <div className="kb-modal-head"><h2 id={label}>{title}</h2><button type="button" className="kb-icon" aria-label="关闭窗口" onClick={onClose} disabled={busy}><X /></button></div>
     {children}
   </dialog>;
@@ -611,6 +620,11 @@ export default function KanbanPage() {
       <button type="button" className={"kb-filter kb-all" + (!planning && !forMember ? " is-active" : "")} onClick={() => chooseMember("")} aria-pressed={!planning && !forMember}><SquaresFour />全员看板</button>
       <h2 className={board ? "kb-roster-heading" : undefined}>团队成员{board && <> <span className="kb-member-count">{board.members.length} 人</span></>}</h2><div className="kb-member-list">{(board?.members || []).map(m => <button type="button" key={m.id} onClick={() => chooseMember(m.id)} aria-pressed={!planning && m.id === selected}
         className={"kb-filter" + (!planning && m.id === selected ? " is-active" : "")}><User /><span>{m.name}</span></button>)}</div>
+      {board && <select className="kb-member-picker" aria-label="选择团队成员" value={planning ? "" : selected}
+        onChange={e => chooseMember(e.target.value)}>
+        <option value="">{planning ? "查看成员看板…" : "全员看板"}</option>
+        {board.members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+      </select>}
       {!board && <p className="kb-side-empty">{loading ? "正在载入…" : "尚未加入团队"}</p>}
     </div></aside>
     <main className="kb-main"><div className="kb-heading"><div className="kb-heading-info"><h1 title={heading}>{heading}</h1>

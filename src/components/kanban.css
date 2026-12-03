@@ -71,6 +71,7 @@
   font-size: calc(clamp(15px, 1.47vw, 22px) * var(--kb-scale)); font-weight: 600;
 }
 .kb-member-list { display: grid; gap: .65em; }
+.kb-member-picker { display: none; }
 .kb-member-count { margin-inline-start: .55em; color: var(--kb-muted); font-size: .78em; font-weight: 500; white-space: nowrap; }
 .kb-side-empty { padding: .45em .85em; color: var(--kb-muted); }
 .kb-main { display: flex; flex-direction: column; min-width: 0; padding: clamp(14px, 1.35vw, 22px) 1.02vw clamp(24px, 2.4vw, 38px) 1.8vw; }
@@ -144,6 +145,13 @@
 .kb-modal::backdrop { background: #291d166f; }
 .kb-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 1em; padding-bottom: .8em; border-bottom: 1px solid var(--kb-line); }
 .kb-page .kb-modal-head h2 { font-size: 1.48em; }
+.kb-page .kb-plan-dialog[open] { display: grid; grid-template-rows: auto minmax(0,1fr); overflow: hidden; }
+.kb-plan-dialog .kb-modal-head { margin-bottom: .5em; }
+.kb-plan-dialog .kb-plan-dialog-form { grid-template-rows: minmax(0,1fr) auto; min-height: 0; min-width: 0; gap: 0; }
+.kb-plan-dialog-body { display: grid; align-content: start; gap: .9em; min-width: 0; overflow: auto; overscroll-behavior: contain; padding: .35em; }
+.kb-plan-dialog-footer { border-top: 1px solid var(--kb-line); padding-top: .55em; }
+.kb-page .kb-plan-dialog-footer .kb-actions { margin-top: 0; }
+.kb-page .kb-plan-dialog-footer .kb-alert { margin-bottom: .45em; }
 .kb-page .kb-icon { width: 38px; height: 38px; padding: 7px; display: grid; place-items: center; border-radius: 50%; font-size: 1.1em; }
 .kb-page .kb-icon:hover { background: #f0e4d5; }
 .kb-form { display: grid; gap: 1em; }
@@ -195,7 +203,7 @@
 .kb-plan-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .kb-month-items { display: grid; gap: .6em; list-style: decimal; padding-inline-start: 1.55em; margin-block: .15em; }
 .kb-month-items > li::marker { color: var(--kb-muted); font-weight: 600; }
-.kb-month-fieldset { display: grid; min-width: 0; gap: .6em; padding: .65em; border: 1px solid var(--kb-line); border-radius: 8px; }
+.kb-form .kb-month-fieldset { display: grid; min-width: 0; gap: .6em; padding: .65em; border: 1px solid var(--kb-line); border-radius: 8px; }
 .kb-month-fieldset legend { padding-inline: .3em; font-weight: 600; }
 .kb-month-fieldset .kb-link { justify-self: start; }
 .kb-member-plans { display: grid; min-width: 0; gap: .3em; border-top: 1px solid var(--kb-line); padding-top: .65em; margin-top: .25em; }
@@ -269,10 +277,10 @@
   .kb-tools button:first-child { padding-left: 0; }
   .kb-body { display: flex; flex-direction: column; min-height: calc(100dvh - 98px); }
   .kb-sidebar { border: 0; padding: 14px 16px 0; background: none; }
-  .kb-side-inner, .kb-member-list { display: flex; gap: 8px; align-items: center; }
-  .kb-side-inner { overflow-x: auto; padding: 3px 3px 7px; }
-  .kb-page .kb-side-inner > h2, .kb-side-empty, .kb-filter.is-active::after { display: none; }
+  .kb-side-inner { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; align-items: center; padding: 3px 3px 7px; }
+  .kb-page .kb-side-inner > h2, .kb-member-list, .kb-side-empty, .kb-filter.is-active::after { display: none; }
   .kb-page .kb-side-inner > .kb-roster-heading { display: block; flex: none; margin: 0; padding: 0 .25em; border: 0; font-size: .85em; white-space: nowrap; }
+  .kb-page .kb-member-picker { display: block; width: 100%; min-width: 0; min-height: 38px; padding: .35em .45em; border: 1px solid var(--kb-line); border-radius: 8px; background: var(--kb-card); font-size: 16px; text-overflow: ellipsis; }
   .kb-page .kb-filter { width: auto; flex: none; padding: .35em .65em; border: 1px solid var(--kb-line); font-size: 1em; gap: .4em; }
   .kb-plans-nav { margin-bottom: 0; }
   .kb-filter span { max-width: 9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -285,16 +293,23 @@
   .kb-date-full, .kb-context svg { display: none; }
   .kb-date-short { display: inline; }
   .kb-page .kb-new { min-height: 36px; padding: .35em .55em; }
-  .kb-lanes { grid-template-columns: repeat(3, minmax(min(79vw, 320px), 1fr)); overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; padding: 3px 1px 8px; }
-  .kb-lane { min-height: 380px; scroll-snap-align: start; }
+  .kb-lanes { grid-template-columns: minmax(0,1fr); align-content: start; padding: 3px 1px 8px; }
+  .kb-lane { min-height: 0; }
   .kb-lane-head { min-height: 54px; }
   .kb-card-meta { font-size: 1em; }
   .kb-page .kb-grip { display: none; }
   .kb-card { padding-right: 12px; }
+  .kb-page .kb-plan-dialog { inset: auto 0 auto; top: calc(var(--kb-visual-top, 0px) + env(safe-area-inset-top, 0px) + 8px); margin: 0 auto;
+    max-height: calc(var(--kb-visual-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 16px);
+    width: min(580px, calc(100vw - 16px)); padding: 12px; }
+  .kb-page .kb-plan-dialog-body :is(input, textarea), .kb-page .kb-planning-period :is(input, select),
+  .kb-page .kb-plan-view-control select { font-size: 16px; }
+  .kb-page .kb-plan-dialog-footer .kb-actions > button { flex: 1; min-height: 44px; }
 }
 @media (max-width: 435px) {
   .kb-page .kb-header { display: grid; gap: 5px; }
   .kb-tools { justify-content: flex-start; }
   .kb-page .kb-modal { width: calc(100vw - 20px); padding: 17px; }
+  .kb-page .kb-plan-dialog { width: calc(100vw - 16px); padding: 12px; }
   .kb-fields { grid-template-columns: 1fr; }
 }

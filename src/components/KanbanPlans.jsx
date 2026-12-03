@@ -177,10 +177,10 @@ export default function KanbanPlans({ board, today, call, refresh, openTask, Dia
       </article>
     </div>
     {activeEdit && <Dialog title={activeEdit.kind === "monthly" ? "编辑月计划" : activeEdit.kind === "team-weekly" ? "编辑团队周计划" : "编辑我的周计划"}
-      onClose={closeEdit} busy={busy}>
+      onClose={closeEdit} busy={busy} className="kb-plan-dialog">
+      <form className="kb-form kb-plan-dialog-form" onSubmit={save}>
+      <div className="kb-plan-dialog-body">
       <p className="kb-hint">{month}{activeEdit.kind !== "monthly" ? " · 周次 " + week : ""}</p>
-      {notice && <p className="kb-alert" role="alert">{notice}</p>}
-      <form className="kb-form" onSubmit={save}>
       {activeEdit.items ? <>
         {activeEdit.items.map((item, index) => <fieldset className="kb-month-fieldset" key={item.key}>
           <legend>第 {index + 1} 组{PLAN_LABELS[activeEdit.kind].group}</legend>
@@ -200,8 +200,12 @@ export default function KanbanPlans({ board, today, call, refresh, openTask, Dia
         value={activeEdit.title} onChange={e => setEdit({ ...activeEdit, title: e.target.value })} /></label>
       <label>{PLAN_LABELS[activeEdit.kind].form}内容<textarea rows={5} required maxLength={3000}
         value={activeEdit.body} onChange={e => setEdit({ ...activeEdit, body: e.target.value })} /></label></>}
-      <div className="kb-actions"><button type="button" className="kb-secondary" disabled={busy} onClick={closeEdit}>取消</button>
-        <button className="kb-primary" disabled={busy || !validEdit}>保存计划</button></div>
+      </div>
+      <div className="kb-plan-dialog-footer">
+        {notice && <p className="kb-alert" role="alert">{notice}</p>}
+        <div className="kb-actions"><button type="button" className="kb-secondary" disabled={busy} onClick={closeEdit}>取消</button>
+          <button className="kb-primary" disabled={busy || !validEdit}>保存计划</button></div>
+      </div>
       </form>
     </Dialog>}
     {activeHistory && <div className="kb-plan-edit">
