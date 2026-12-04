@@ -7,6 +7,7 @@ import QRCode from "qrcode";
 import { KANBAN_DEFAULT_FONT_SIZE, KANBAN_PRESETS } from "../../shared/kanban-appearances.mjs";
 import KanbanPlans from "./KanbanPlans.jsx";
 import KanbanPlanWorkspace from "./KanbanPlanWorkspace.jsx";
+import { PlanCardDetails, planTime, planTitle, usePlanCards } from "./KanbanPlanCards.jsx";
 import "./kanban.css";
 
 const LANES = [
@@ -418,6 +419,8 @@ export default function KanbanPage() {
   const [drop, setDrop] = useState("");
   const [historyFilter, setHistoryFilter] = useState(() => ({ date: today(), member: "" }));
   const [attempt, retry] = useState(0);
+  const [initialPlan,setInitialPlan]=useState(null);
+  const [planTick,setPlanTick]=useState(0);
   const [themePreview, setThemePreview] = useState(null);
   const [appearanceStatus, setAppearanceStatus] = useState("");
   const drag = useRef(null), saving = useRef(false);
@@ -438,6 +441,7 @@ export default function KanbanPage() {
   }, [commitBoard]);
   const planCall = useCallback((suffix, options) => request(base(session.id) + suffix, session.token, options), [session.id, session.token]);
   const planRefresh = useCallback(() => refresh(session).catch(() => {}), [refresh, session]);
+  const planCards=usePlanCards({boardId:board?.id,revision:board?.revision,active:view!=="plans",call:planCall,refreshTick:planTick});
   useEffect(() => {
     if (session.join && window.location.hash && keep(session.id + ":join", session.join, true)) cleanLocation(session.id);
   }, [session.id, session.join]);
@@ -559,6 +563,15 @@ export default function KanbanPage() {
   });
   const move = (task, status, revision = board?.revision) => {
     if (!task || !board || status === task.status) return;
+    if (task.nodeId) {
+      if (!task.canEdit || (task.hasChildren && status!=="doing")) return;
+      void perform(async()=>{
+        try {await planCall("/plan-tree/"+task.month+"/"+task.nodeId,{method:"PATCH",
+          data:{revision,transition:{from:task.status,to:status}}});}
+        finally {setPlanTick(t=>t+1);}
+      });
+      return;
+    }
     void write("/tasks/" + enc(task.id), "PATCH", { status }, revision, () => uncheck([task.id]));
   };
   const uncheck = ids => setChecked(prior => {
@@ -569,6 +582,9 @@ export default function KanbanPage() {
   const goView = next => {
     if (next !== currentView()) window.history.pushState(window.history.state, "", viewUrl(session.id, next));
     setView(next);
+  };
+  const openPlan = task => {
+    setInitialPlan({ month:task.month,node:task.nodeId }); close(); goView("plans");
   };
   const chooseMember = id => { select(id); setChecked({}); goView("board"); };
   const toggleTasks = (list, on) => setChecked(prior => {
@@ -588,8 +604,10 @@ export default function KanbanPage() {
   }, [board?.tasks]);
   const forMember = selected && board?.members.find(m => m.id === selected);
   const removeTarget = modal?.type === "removeMember" && board?.members.find(m => m.id === modal.target.id);
-  const tasks = (board?.tasks || []).filter(t => !forMember || t.assigneeId === selected);
+  const tasks = [...(board?.tasks || []), ...planCards.tasks].filter(t =>
+    !forMember || (t.nodeId ? t.ownerId === selected || t.executorIds.includes(selected) : t.assigneeId === selected));
   const liveDetail = modal?.type === "detail" && board?.tasks.find(t => t.id === modal.id);
+  const planDetail = modal?.type === "planDetail" && planCards.tasks.find(t => t.id === modal.id);
   const theme = { ...DEFAULT_THEME, ...board?.theme, ...board?.appearance, ...themePreview };
   const cssVars = { "--kb-paper": theme.paper, "--kb-accent": theme.accent, "--kb-on-accent": onAccent(theme.accent), "--kb-ink": theme.ink, "--kb-scale": (Number(theme.fontSize) || KANBAN_DEFAULT_FONT_SIZE) / 16 };
   const preview = next => { setThemePreview(next); setAppearanceStatus(""); };
@@ -624,7 +642,7 @@ export default function KanbanPage() {
       <a href={viewUrl(session.id, "plans")} className={"kb-filter kb-plans-nav" + (planning ? " is-active" : "")}
         aria-current={planning ? "page" : undefined} onClick={e => {
           if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-          e.preventDefault(); goView("plans");
+          e.preventDefault(); if(!planning)setInitialPlan(null); goView("plans");
         }}><ChartBar />团队计划</a>
       <button type="button" className={"kb-filter kb-all" + (!planning && !forMember ? " is-active" : "")} onClick={() => chooseMember("")} aria-pressed={!planning && !forMember}><SquaresFour />全员看板</button>
       <h2 className={board ? "kb-roster-heading" : undefined}>团队成员{board && <> <span className="kb-member-count">{board.members.length} 人</span></>}</h2><div className="kb-member-list">{(board?.members || []).map(m => <button type="button" key={m.id} onClick={() => chooseMember(m.id)} aria-pressed={!planning && m.id === selected}
@@ -648,38 +666,45 @@ export default function KanbanPage() {
     {warning && <div className="kb-banner" role="status">{warning}</div>}{!modal && alert}
     {!board && !loading && !connection && <div className="kb-banner">{session.id ? "此设备尚未加入这个团队。请使用创建者发给你的专属邀请链接。" : "创建团队，或打开团队发来的专属邀请，即可开始协作。"}</div>}
     {planning && board && <KanbanPlanWorkspace key={board.id + ":" + board.self.id} board={board} Dialog={Modal}
-      today={today()} call={planCall}>
+      today={today()} call={planCall} initialPlan={initialPlan}>
       <KanbanPlans board={board} Dialog={Modal} today={today()} call={planCall} refresh={planRefresh}
         openTask={id => open({ type: "detail", id })} />
     </KanbanPlanWorkspace>}
+    {!planning && board && planCards.error && <div className="kb-banner" role="status">{planCards.error} <button type="button" className="kb-link" onClick={()=>setPlanTick(t=>t+1)}>重试</button></div>}
     {!planning && <section className="kb-lanes" aria-label="任务看板">{LANES.map(({ id, name, icon: Icon, next, action, batch }) => {
       const list = tasks.filter(t => t.status === id);
-      const ids = list.filter(t => checked[t.id] === id).map(t => t.id);
+      const manual = list.filter(t=>!t.nodeId);
+      const ids = manual.filter(t => checked[t.id] === id).map(t => t.id);
       return <section key={id} aria-label={name} className={"kb-lane kb-" + id + (drop === id ? " kb-drop" : "")}
         onDragOver={e => { if (drag.current && !busy) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDrop(id); } }}
-        onDrop={e => { if (!drag.current) return; e.preventDefault(); const d = drag.current; drag.current = null; setDrop(""); move(board?.tasks.find(t => t.id === d.id), id, d.revision); }}>
+        onDrop={e => { if (!drag.current) return; e.preventDefault(); const d = drag.current; drag.current = null; setDrop(""); move(tasks.find(t => t.id === d.id), id, d.revision); }}>
         <div className="kb-lane-head">
-          <div className="kb-lane-label"><LaneSelect label={"全选" + name + "任务"} total={list.length} selected={ids.length} busy={busy}
-            onChange={on => toggleTasks(list, on)} /><Icon /><h2>{name}</h2><span className="kb-lane-count" aria-label={list.length + " 个任务"}>{list.length}</span></div>
+          <div className="kb-lane-label"><LaneSelect label={"全选" + name + (manual.length!==list.length?"手动":"") + "任务"} total={manual.length} selected={ids.length} busy={busy}
+            onChange={on => toggleTasks(manual, on)} /><Icon /><h2>{name}</h2><span className="kb-lane-count" aria-label={list.length + " 个任务"}>{list.length}</span></div>
           {ids.length > 0 && <button type="button" className="kb-lane-action" disabled={busy} onClick={() =>
             write("/tasks/batch-status", "PATCH", { taskIds: ids, fromStatus: id }, board.revision, () => uncheck(ids))}>
             {batch}（{ids.length}）</button>}
         </div>
-        <div className="kb-stack">{list.map(task => <article key={task.id} className="kb-card" draggable={!busy}
-          onDragStart={e => { drag.current = { id: task.id, revision: board.revision }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", task.id); }}
+        <div className="kb-stack">{list.map(task => <article key={task.id} className="kb-card" draggable={!busy && (!task.nodeId || task.canEdit && !task.hasChildren)}
+          onDragStart={e => { drag.current = { id: task.id, revision: task.nodeId?task.revision:board.revision }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", task.id); }}
           onDragEnd={() => { drag.current = null; setDrop(""); }}>
-          <div className="kb-card-top"><input className="kb-task-check" type="checkbox" disabled={busy} aria-label={"选中任务：" + task.title}
-            checked={checked[task.id] === id} onChange={e => toggleTasks([task], e.target.checked)} />
-            <button type="button" className="kb-title" onClick={() => open({ type: "detail", id: task.id })}>{task.title}</button>
+          <div className="kb-card-top">{task.nodeId ? <ChartBar aria-label="来自团队计划"/> : <input className="kb-task-check" type="checkbox" disabled={busy} aria-label={"选中任务：" + task.title}
+            checked={checked[task.id] === id} onChange={e => toggleTasks([task], e.target.checked)} />}
+            <button type="button" className="kb-title" onClick={() => open({ type: task.nodeId?"planDetail":"detail", id: task.id })}>{task.nodeId?planTitle(task):task.title}</button>
             <span className="kb-progress-value" aria-label={"任务进度 " + taskProgress(task) + "%"}>{taskProgress(task)}%</span>
           </div>
-          <div className="kb-card-meta"><span><User />{memberName(board, task)}</span><span><CalendarBlank />{shortDate(task.dueDate)}</span>
-            {action && <button type="button" className="kb-card-action" disabled={busy} onClick={() => move(task, next)}>{action}</button>}</div>
-          <DotsSixVertical className="kb-grip" aria-hidden="true" weight="bold" />
+          <div className="kb-card-meta"><span><User />{task.nodeId ? board.members.find(m=>m.id===task.ownerId)?.name || (task.executorIds.length+" 位执行人") : memberName(board, task)}</span>
+            <span><CalendarBlank />{task.nodeId?planTime(task.dueAt):shortDate(task.dueDate)}</span>
+            {action && (!task.nodeId || task.canEdit && (next==="doing" || !task.hasChildren)) && <button type="button" className="kb-card-action" disabled={busy}
+              onClick={() => move(task,next,task.nodeId?task.revision:board.revision)}>{action}</button>}
+            {task.nodeId && task.hasChildren && id==="doing" && <small>随下级任务完成</small>}</div>
+          {(!task.nodeId || task.canEdit && !task.hasChildren) && <DotsSixVertical className="kb-grip" aria-hidden="true" weight="bold" />}
         </article>)}
         {!list.length && <p className="kb-empty">{loading ? "正在整理任务…" : board ? "暂无" + name + "任务" : "暂无任务"}</p>}</div>
       </section>;
-    })}</section>}</main></div>
+    })}</section>}
+    {!planning && board && planCards.hasMore && <button type="button" className="kb-secondary" disabled={planCards.pending}
+      onClick={planCards.more}>加载更早的计划任务</button>}</main></div>
     {!modal && session.recovery && <Modal title="重设团队登录账号" busy={busy} onClose={cancelRecovery}>
       {alert}<ResetLoginPanel busy={busy} submit={resetLogin} cancel={cancelRecovery} />
     </Modal>}
@@ -687,7 +712,7 @@ export default function KanbanPage() {
       onClose={() => { removeJoin(session.id); cleanLocation(session.id); setSession({ ...session, join: "" }); setNotice(""); }}>
       {alert}<JoinTeam busy={busy} submit={joinTeam} />
     </Modal>}
-    {modal && <Modal key={modal.type} busy={busy} title={{create:"创建团队",login:"团队登录",forgot:"找回团队账号",replaceAdmin:"更换团队管理员",removeMember:"移除团队成员",credentials:"登录账号设置",team:"团队管理",theme:"看板外观",history:"历史记录",historical:"历史任务详情",detail:"任务详情",memberAccess:"已加入 · 团队看板",editor:modal.task ? "编辑任务" : "新建任务"}[modal.type]}
+    {modal && <Modal key={modal.type} busy={busy} title={{create:"创建团队",login:"团队登录",forgot:"找回团队账号",replaceAdmin:"更换团队管理员",removeMember:"移除团队成员",credentials:"登录账号设置",team:"团队管理",theme:"看板外观",history:"历史记录",historical:"历史任务详情",detail:"任务详情",planDetail:"计划任务详情",memberAccess:"已加入 · 团队看板",editor:modal.task ? "编辑任务" : "新建任务"}[modal.type]}
       onClose={() => modal.type === "historical" ? open({ type: "history" }) : modal.type === "removeMember" && board ? open({ type:"team" }) : close()}>
       {alert}{connection && <p role="status" className="kb-hint">{connection}</p>}
       {modal.type === "create" && <CreateTeam busy={busy} submit={makeTeam} />}
@@ -700,6 +725,8 @@ export default function KanbanPage() {
       {modal.type === "memberAccess" && <ShareCode share={modal.share} />}
       {board && <>
         {modal.type === "detail" && (liveDetail ? <TaskDetails board={board} task={liveDetail} onEdit={() => open({ type:"editor", task: liveDetail, revision: board.revision })} /> : <p>任务已不存在。</p>)}
+        {modal.type === "planDetail" && (planDetail ? <PlanCardDetails task={planDetail} members={board.members} call={planCall}
+          openPlan={()=>openPlan(planDetail)}/> : <p>此计划任务已取消分配。</p>)}
         {modal.type === "editor" && <TaskEditor board={board} task={modal.task} status={modal.status} assignee={modal.task ? "" : forMember?.id} revision={modal.revision} conflict={conflict} busy={busy}
           onSave={(fields, revision) => Object.keys(fields).length ? write(modal.task ? "/tasks/" + enc(modal.task.id) : "/tasks", modal.task ? "PATCH" : "POST", fields, revision, close) : close()} />}
         {modal.type === "team" && <TeamPanel board={board} busy={busy} invite={invite}

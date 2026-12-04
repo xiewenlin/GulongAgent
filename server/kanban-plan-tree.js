@@ -14,6 +14,7 @@ const blank = () => ({ title: "", details: "", startAt: "", dueAt: "", ownerId: 
   attachments: [], progress: 0, position: null, revision: 0 });
 const assigned = (node, id) => node.ownerId === id || node.executorIds.includes(id);
 const treeKey = (board, month) => board + ":" + month;
+const lane = n => n.effectiveProgress === 100 ? "done" : n.started || n.effectiveProgress > 0 ? "doing" : "todo";
 const withTree = (stored, self, canManage) => {
   const nodes = slots.map(slot => {
     const item = stored?.nodes?.[slot.id] ?? blank();
@@ -46,7 +47,7 @@ const sniff = (buf, mime) => ({
 
 export function registerPlanTree({ route, read, identity, fields, text, planMonth, readJson, fail, now,
   collection, transact, limit, canEditTeamPlans, membership, conflict }) {
-  let alertIndex;
+  let alertIndex, boardIndex;
   async function alertsCollection() {
     const col = await collection("kanbanTreeAlerts");
     alertIndex ??= col.createIndex({ boardId: 1, alarmAt: -1, _id: 1 }, { name: "kanban_tree_due" })
@@ -59,6 +60,29 @@ export function registerPlanTree({ route, read, identity, fields, text, planMont
     return value;
   };
   const view = (month, doc, self) => ({ month, canManage: canEditTeamPlans(self), nodes: withTree(doc, self, canEditTeamPlans(self)) });
+  const references = (n, roster) => n.executorIds.some(id => roster.has(id)) || roster.has(n.ownerId);
+  route("get", "/:id/plan-board-tasks", async c => {
+    const scope = identity(c), { board, self } = await read(scope);
+    const before = c.req.query("before"), limit = 12;
+    const query = { boardId: scope.id, ...(before ? { month: { $lt: planMonth(before) } } : {}) };
+    const trees = await collection("kanbanTrees");
+    boardIndex ??= trees.createIndex({ boardId: 1, month: -1 }, { name:"kanban_tree_board_month" })
+      .catch(error => { boardIndex = undefined; throw error; });
+    await boardIndex;
+    const docs = await trees.find(query, { projection: { month: 1, nodes: 1 } }).sort({ month: -1 }).limit(limit+1).toArray();
+    const roster = new Set(board.members.map(m => m.id)), tasks=[];
+    for (const doc of docs.slice(0,limit)) {
+      const nodes=withTree(doc,self,canEditTeamPlans(self));
+      for (const n of nodes) {
+        if (!references(n,roster)) continue;
+        const {id:nodeId,title,startAt,dueAt,ownerId,executorIds,revision,effectiveProgress:progress,canEdit} = n;
+        tasks.push({ id:`plan:${doc.month}:${nodeId}`, month:doc.month,nodeId,title,startAt,dueAt,ownerId,
+          executorIds:executorIds.filter(id=>roster.has(id)), revision,progress,canEdit,status:lane(n),
+          hasChildren:nodes.some(c=>c.parentId===nodeId && c.active) });
+      }
+    }
+    return c.json({ tasks, nextBefore:docs.length>limit?docs[limit-1].month:null });
+  });
   route("get", "/:id/plan-tree/:month", async c => {
     const scope = identity(c), { self } = await read(scope), month = planMonth(c.req.param("month"));
     const doc = await (await collection("kanbanTrees")).findOne({ _id: treeKey(scope.id, month) });
@@ -138,8 +162,10 @@ export function registerPlanTree({ route, read, identity, fields, text, planMont
     const scope = identity(c), initial = await read(scope), month = planMonth(c.req.param("month")), nodeId = validateSlot(c.req.param("node"));
     await limit("tree-patch:" + scope.id + ":" + initial.self.id, 120);
     const body = await readJson(c, 3 * MiB);
-    fields(body, ["revision", "changes"]);
+    fields(body, ["revision", "changes", "transition"]);
     if (!Number.isSafeInteger(body.revision) || body.revision < 0) fail("INVALID_REVISION", "请刷新后重新编辑");
+    if (Object.hasOwn(body,"transition") === Object.hasOwn(body,"changes"))
+      fail("INVALID_PLAN_CHANGE", "只能提交一次计划编辑或状态变更");
     const treeId = treeKey(scope.id, month);
     const [trees, files, notices, events] = await Promise.all([
       collection("kanbanTrees"), collection("kanbanTreeImages"), alertsCollection(), collection("kanbanPlanEvents"),
@@ -148,7 +174,20 @@ export function registerPlanTree({ route, read, identity, fields, text, planMont
       const { board, self, boards } = await read(scope, session), opts = { session };
       const doc = await trees.findOne({ _id: treeId }, opts), prev = doc?.nodes[nodeId] ?? blank();
       if (prev.revision !== body.revision) fail("PLAN_REVISION_CONFLICT", "此模块已被他人更新，请先查看最新版本", 409);
-      const { next, images } = parseChanges(body.changes, prev, board, self);
+      let next, images;
+      if (body.transition !== undefined) {
+        fields(body.transition,["from","to"]);
+        const nodes=withTree(doc,self,canEditTeamPlans(self)), n=nodes.find(x=>x.id===nodeId);
+        if (!references(n,new Set(board.members.map(m=>m.id))) || !n.canEdit)
+          fail("TREE_EDIT_FORBIDDEN","仅管理员或任务执行人、负责人可推进已分配的计划任务",403);
+        const {from,to}=body.transition;
+        if (lane(n)!==from) fail("PLAN_REVISION_CONFLICT","任务状态已更新，请刷新看板",409);
+        if (!["todo","doing","done"].includes(to) || from===to) fail("INVALID_STATUS","请选择有效的任务状态");
+        if (to!=="doing" && nodes.some(c=>c.parentId===nodeId && c.active))
+          fail("PLAN_CHILD_PROGRESS","此任务的进度取决于下级模块，请在团队计划中更新下级任务",409);
+        images=[];
+        next={...prev,started:to==="doing",progress:to==="done"?100:to==="todo"||from==="done"?0:prev.progress};
+      } else ({ next, images } = parseChanges(body.changes, prev, board, self));
       if (JSON.stringify(next) === JSON.stringify(prev)) return view(month, doc, self);
       const at = now().toISOString();
       Object.assign(next, { revision: prev.revision + 1, updatedAt: at, updatedBy: self.id });

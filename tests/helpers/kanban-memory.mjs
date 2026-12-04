@@ -12,6 +12,7 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
       k === "members.tokenHash" ? doc.members?.some((m) => m.tokenHash === v) :
       k === "members.login.tokenHash" ? doc.members?.some((m) => m.login?.tokenHash === v) :
       k === "joinInvite.tokenHash" ? doc.joinInvite?.tokenHash === v :
+      k === "month" && typeof v === "object" ? doc.month < v.$lt :
       k === "alarmAt" && typeof v === "object" ? doc.alarmAt > v.$gt && doc.alarmAt <= v.$lte : doc[k] === v);
   const deps = {
     now, fingerprintIp: () => "memory-client",
@@ -84,6 +85,11 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
           write({ ...doc, ...update.$set }, opts); return { matchedCount: 1 };
         },
         find(query, options) {
+          if (name === "kanbanTrees") return { sort(order) {
+            assert.deepEqual(order,{month:-1});
+            return { limit(n) { return { toArray: async () => [...collections[name].values()]
+              .filter(row=>matches(row,query)).sort((a,b)=>b.month.localeCompare(a.month)).slice(0,n).map(row=>structuredClone(row)) }; } };
+          } };
           if (name === "kanbanTreeAlerts") return { sort(order) {
             assert.deepEqual(order, { alarmAt: -1, _id: 1 });
             return { limit(n) { return { toArray: async () => [...collections[name].values()].filter(row => matches(row, query))

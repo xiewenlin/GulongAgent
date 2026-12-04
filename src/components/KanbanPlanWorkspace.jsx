@@ -24,7 +24,7 @@ const readFile = file => new Promise((resolve,reject) => {
   reader.onload = () => resolve(reader.result);
   reader.readAsDataURL(file);
 });
-function ImagePreview({ attachment:a, call, endpoint }) {
+export function ImagePreview({ attachment:a, call, endpoint }) {
   const [view, setView] = useState(null), [error, setError] = useState(false), [retry, setRetry] = useState(0);
   useEffect(() => {
     if (a.data) return;
@@ -261,8 +261,8 @@ function MonthWorkspace({ month, initialNode, changeMonth, board, call, children
         : children)}</details>}
   </section>;
 }
-export default function KanbanPlanWorkspace({board,today,call,children,Dialog}) {
-  const [period,setPeriod]=useState(()=>({month:today.slice(0,7),node:""}));
+export default function KanbanPlanWorkspace({board,today,call,children,Dialog,initialPlan}) {
+  const [period,setPeriod]=useState(()=>initialPlan || {month:today.slice(0,7),node:""});
   const [tab,setTab]=useState("tree");
   return <MonthWorkspace key={period.month} month={period.month} initialNode={period.node} changeMonth={(month,node)=>setPeriod({month,node})}
     board={board} call={call} tab={tab} setTab={setTab} Dialog={Dialog}>{children}</MonthWorkspace>;

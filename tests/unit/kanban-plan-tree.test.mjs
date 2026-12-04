@@ -30,6 +30,51 @@ async function setup() {
 }
 const node = (r, id) => r.data.nodes.find(n => n.id === id);
 
+test("assigned month, week and day project once into the shared board; edits, reassignments and lanes stay synchronized", async () => {
+  const h=await setup(), admin=h.admin.member.id, member=h.member.member.id;
+  const list = token=>h.get("/plan-board-tasks",token);
+  const transition=(id,revision,from,to,token)=>h.request("PATCH",h.path+current+"/"+id,token,{revision,transition:{from,to}});
+  assert.deepEqual((await list()).data,{tasks:[],nextBefore:null});
+  assert.equal((await list(h.other.token)).status,404);
+  const startAt="2026-12-04T11:00:00.000Z",dueAt="2026-12-05T09:30:00.000Z";
+  await h.patch("month",0,{title:"月目标",ownerId:admin});
+  await h.patch("w2",0,{title:"周工作",executorIds:[member]});
+  await h.patch("w2d6",0,{title:"日计划",details:"交付验收",startAt,dueAt,ownerId:member,executorIds:[admin,member]});
+  await h.patch("w2d7",0,{title:"未分派"});
+  const cards=(await list(h.member.token)).data.tasks;
+  assert.deepEqual(cards.map(c=>c.nodeId),["month","w2","w2d6"]);
+  const day=cards[2];
+  assert.deepEqual([day.status,day.startAt,day.dueAt,day.ownerId,day.executorIds],["todo",startAt,dueAt,member,[admin,member]]);
+  assert.equal(day.id,"plan:2026-12:w2d6");
+  assert.equal((await transition("month",1,"todo","doing",h.member.token)).status,403);
+  assert.equal((await transition("w2",1,"todo","done",h.member.token)).data.code,"PLAN_CHILD_PROGRESS");
+  assert.equal((await transition("w2d6",1,"todo","doing",h.member.token)).status,200);
+  assert.equal((await list()).data.tasks.find(n=>n.id===day.id).status,"doing");
+  assert.equal((await transition("w2d6",1,"doing","done",h.admin.token)).data.code,"PLAN_REVISION_CONFLICT");
+  assert.equal((await transition("w2d6",2,"doing","done",h.admin.token)).status,200);
+  assert.equal(node(await h.get(current),"w2d6").progress,100);
+  await h.patch("w2d6",3,{title:"改派的日计划",ownerId:admin,executorIds:[]});
+  assert.equal((await list()).data.tasks.find(n=>n.id===day.id).ownerId,admin);
+  assert.equal((await transition("w2d6",4,"done","todo",h.member.token)).status,403);
+  await h.patch("w2d6",4,{ownerId:""});
+  assert.ok(!(await list()).data.tasks.some(n=>n.id===day.id));
+  assert.equal(node(await h.get(current),"w2d6").details,"交付验收");
+  assert.equal((await h.get("")).data.board.tasks.length,0);
+  assert.equal((await h.get("/plan-board-tasks?before=bad")).status,400);
+});
+
+test("older assigned modules are accessible by a stable non-overlapping month cursor",async()=>{
+  const h=await setup();
+  for(const month of ["2025-12",...Array.from({length:12},(_,i)=>"2026-"+String(i+1).padStart(2,"0"))])
+    assert.equal((await h.patch("month",0,{ownerId:h.member.member.id},h.team.token,"/plan-tree/"+month)).status,200);
+  const first=(await h.get("/plan-board-tasks")).data;
+  assert.equal(first.tasks.length,12);
+  assert.equal(first.nextBefore,"2026-01");
+  const second=(await h.get("/plan-board-tasks?before="+first.nextBefore)).data;
+  assert.deepEqual(second.tasks.map(t=>t.id),["plan:2025-12:month"]);
+  assert.equal(second.nextBefore,null);
+});
+
 test("monthly tree has 1/4/28 stable slots across years; reading or editing it never migrates existing grouped plans", async () => {
   const h = await setup();
   const legacy = await h.request("PUT", h.path + "/plans/monthly", h.team.token, { month: "2026-12", revision: 0,
