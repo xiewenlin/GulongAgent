@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "no
 import { promisify } from "node:util";
 import { KANBAN_DEFAULT_FONT_SIZE, KANBAN_PRESETS } from "../shared/kanban-appearances.mjs";
 import { buildKanbanReport, reportCohorts } from "./kanban-report.js";
+import { registerPlanTree } from "./kanban-plan-tree.js";
 
 const BASE = "/api/kanban/boards";
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -211,6 +212,8 @@ export function registerKanbanRoutes(app, deps = {}) {
     if (!self) notFound();
     return { board, self: effectiveMember(self, board), boards };
   }
+  registerPlanTree({ route, read, identity, fields, text, planMonth, readJson, fail, now,
+    collection, transact, limit, canEditTeamPlans, membership, conflict });
   route("post", "", async (c) => {
     const input = await readJson(c);
     fields(input, ["teamName", "ownerName"]);

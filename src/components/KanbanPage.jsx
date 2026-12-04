@@ -6,6 +6,7 @@ import {
 import QRCode from "qrcode";
 import { KANBAN_DEFAULT_FONT_SIZE, KANBAN_PRESETS } from "../../shared/kanban-appearances.mjs";
 import KanbanPlans from "./KanbanPlans.jsx";
+import KanbanPlanWorkspace from "./KanbanPlanWorkspace.jsx";
 import "./kanban.css";
 
 const LANES = [
@@ -94,7 +95,7 @@ function onAccent(hex) {
   const linear = rgb.slice(1).map(n => parseInt(n, 16) / 255).map(n => n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4);
   return .2126 * linear[0] + .7152 * linear[1] + .0722 * linear[2] > .179 ? "#15100b" : "#fff";
 }
-async function request(url, token, { method = "GET", data, signal } = {}) {
+async function request(url, token, { method = "GET", data, signal, responseType } = {}) {
   const response = await fetch(url, {
     method, signal, cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
     headers: { ...(token ? { Authorization: "Bearer " + token } : {}), ...(data ? { "Content-Type": "application/json" } : {}) },
@@ -105,7 +106,7 @@ async function request(url, token, { method = "GET", data, signal } = {}) {
     const detail = typeof body.message === "string" && /[\u3400-\u9fff]/.test(body.message) ? body.message.slice(0, 200) : "";
     throw Object.assign(new Error("Kanban request failed"), { status: response.status, code: body.code, detail });
   }
-  return response.json();
+  return responseType === "blob" ? response.blob() : response.json();
 }
 function Modal({ title, children, onClose, busy, className = "" }) {
   const ref = useRef(null);
@@ -638,8 +639,11 @@ export default function KanbanPage() {
     {connection && <div className="kb-banner" role="status">{connection} <button type="button" className="kb-link" onClick={() => retry(v => v + 1)}><ArrowClockwise /> 重试</button></div>}
     {warning && <div className="kb-banner" role="status">{warning}</div>}{!modal && alert}
     {!board && !loading && !connection && <div className="kb-banner">{session.id ? "此设备尚未加入这个团队。请使用创建者发给你的专属邀请链接。" : "创建团队，或打开团队发来的专属邀请，即可开始协作。"}</div>}
-    {planning && board && <KanbanPlans key={board.id + ":" + board.self.id} board={board} Dialog={Modal}
-      today={today()} call={planCall} refresh={planRefresh} openTask={id => open({ type: "detail", id })} />}
+    {planning && board && <KanbanPlanWorkspace key={board.id + ":" + board.self.id} board={board} Dialog={Modal}
+      today={today()} call={planCall}>
+      <KanbanPlans board={board} Dialog={Modal} today={today()} call={planCall} refresh={planRefresh}
+        openTask={id => open({ type: "detail", id })} />
+    </KanbanPlanWorkspace>}
     {!planning && <section className="kb-lanes" aria-label="任务看板">{LANES.map(({ id, name, icon: Icon, next, action, batch }) => {
       const list = tasks.filter(t => t.status === id);
       const ids = list.filter(t => checked[t.id] === id).map(t => t.id);

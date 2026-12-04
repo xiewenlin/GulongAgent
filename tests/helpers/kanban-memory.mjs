@@ -3,14 +3,16 @@ import assert from "node:assert/strict";
 // Used only by unit tests and the explicitly loopback-only QA entry point.
 // This adapter has no filesystem/network/database dependencies.
 export function createKanbanMemory({ now = () => new Date() } = {}) {
-  const collections = { kanbanBoards: new Map(), kanbanTaskEvents: new Map(), kanbanPlans: new Map(), kanbanPlanEvents: new Map(), kanbanRecoveryEvents: new Map() };
+  const collections = Object.fromEntries(["kanbanBoards", "kanbanTaskEvents", "kanbanPlans", "kanbanPlanEvents",
+    "kanbanRecoveryEvents", "kanbanTrees", "kanbanTreeImages", "kanbanTreeAlerts"].map(name => [name, new Map()]));
   const limits = new Map();
   let lane = Promise.resolve(), failEvent = false;
   const matches = (doc, query) => Object.entries(query).every(([k, v]) =>
     k === "$or" ? v.some(condition => matches(doc, condition)) :
       k === "members.tokenHash" ? doc.members?.some((m) => m.tokenHash === v) :
       k === "members.login.tokenHash" ? doc.members?.some((m) => m.login?.tokenHash === v) :
-      k === "joinInvite.tokenHash" ? doc.joinInvite?.tokenHash === v : doc[k] === v);
+      k === "joinInvite.tokenHash" ? doc.joinInvite?.tokenHash === v :
+      k === "alarmAt" && typeof v === "object" ? doc.alarmAt > v.$gt && doc.alarmAt <= v.$lte : doc[k] === v);
   const deps = {
     now, fingerprintIp: () => "memory-client",
     isTrustedBrowserRequest: (c) => !c.req.header("origin") || c.req.header("origin") === new URL(c.req.url).origin,
@@ -28,6 +30,7 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
         const result = await fn({ pending });
         for (const [name, changes] of Object.entries(pending)) {
           for (const [id, doc] of changes) {
+            if (doc === null) { collections[name].delete(id); continue; }
             const appearances = name === "kanbanBoards" && collections[name].get(id)?.appearances;
             collections[name].set(id, appearances ? { ...doc, appearances } : doc);
           }
@@ -39,10 +42,17 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
     },
     async getCollection(name) {
       assert.ok(Object.hasOwn(collections, name));
-      const read = (id, opts) => opts?.session?.pending[name].get(id) ?? collections[name].get(id);
+      const read = (id, opts) => opts?.session?.pending[name].has(id) ? opts.session.pending[name].get(id) : collections[name].get(id);
       const write = (doc, opts) => (opts?.session?.pending[name] ?? collections[name]).set(doc._id, structuredClone(doc));
       return {
         async createIndex() { return "memory-index"; },
+        async countDocuments(query) { return [...collections[name].values()].filter(row => matches(row, query)).length; },
+        async deleteOne(query, opts) {
+          assert.ok(opts?.session?.pending);
+          const doc = read(query._id, opts);
+          if (!doc || !matches(doc, query)) return { deletedCount: 0 };
+          opts.session.pending[name].set(doc._id, null); return { deletedCount: 1 };
+        },
         async findOne(query, opts) {
           const doc = read(query._id, opts);
           return doc && matches(doc, query) ? structuredClone(doc) : null;
@@ -74,6 +84,11 @@ export function createKanbanMemory({ now = () => new Date() } = {}) {
           write({ ...doc, ...update.$set }, opts); return { matchedCount: 1 };
         },
         find(query, options) {
+          if (name === "kanbanTreeAlerts") return { sort(order) {
+            assert.deepEqual(order, { alarmAt: -1, _id: 1 });
+            return { limit(n) { return { toArray: async () => [...collections[name].values()].filter(row => matches(row, query))
+              .sort((a,b) => b.alarmAt.localeCompare(a.alarmAt) || a._id.localeCompare(b._id)).slice(0,n) }; } };
+          } };
           if (name === "kanbanTaskEvents" && Array.isArray(query.taskId?.$in)) {
             assert.deepEqual(options.projection, { _id: 0, taskId: 1, at: 1, revision: 1, "task.status": 1 });
             assert.ok(query.boardId && query.at.$lte instanceof Date && Number.isSafeInteger(query.revision.$lte));
