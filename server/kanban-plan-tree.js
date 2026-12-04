@@ -5,7 +5,7 @@ const slots = [{ id: "month", parentId: null }];
 for (let week = 1; week <= 4; week++) {
   const parentId = "w" + week;
   slots.push({ id: parentId, parentId: "month" });
-  for (let d = 1; d <= 5; d++) slots.push({ id: parentId + "d" + d, parentId });
+  for (let d = 1; d <= 7; d++) slots.push({ id: parentId + "d" + d, parentId });
 }
 const allowed = new Set(slots.map(s => s.id));
 const editable = ["title", "details", "startAt", "dueAt", "ownerId", "executorIds", "progress", "position", "attachments"];

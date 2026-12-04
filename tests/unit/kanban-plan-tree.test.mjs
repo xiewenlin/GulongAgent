@@ -30,18 +30,27 @@ async function setup() {
 }
 const node = (r, id) => r.data.nodes.find(n => n.id === id);
 
-test("monthly tree has 1/4/20 stable slots across years; reading or editing it never migrates existing grouped plans", async () => {
+test("monthly tree has 1/4/28 stable slots across years; reading or editing it never migrates existing grouped plans", async () => {
   const h = await setup();
   const legacy = await h.request("PUT", h.path + "/plans/monthly", h.team.token, { month: "2026-12", revision: 0,
     items: [{ title: "旧目标", body: "历史正文" }] });
   assert.equal(legacy.status, 200);
   const initial = await h.get(current);
-  assert.equal(initial.status, 200); assert.equal(initial.data.nodes.length, 25);
+  assert.equal(initial.status, 200); assert.equal(initial.data.nodes.length, 33);
   assert.equal(initial.data.nodes.filter(n => n.parentId === "month").length, 4);
-  assert.deepEqual(initial.data.nodes.filter(n => n.parentId === "w4").map(n => n.id), ["w4d1","w4d2","w4d3","w4d4","w4d5"]);
+  for (let w = 1; w <= 4; w++) assert.deepEqual(initial.data.nodes.filter(n => n.parentId === "w" + w).map(n => n.id),
+    [1,2,3,4,5,6,7].map(day => "w" + w + "d" + day));
   assert.equal(initial.headers.get("cache-control"), "private, no-store");
   assert.equal(h.collections.kanbanTrees.size, 0);
   assert.equal((await h.patch("month", 0, { title: "经营计划" })).status, 200);
+  await h.patch("w4d5", 0, { title: "原周五模块", progress: 100 });
+  assert.equal((await h.patch("w4d6", 0, { title: "周六准备", progress: 20 })).status, 200);
+  assert.equal((await h.patch("w4d7", 0, { title: "周日收尾", progress: 0 })).status, 200);
+  const withWeekend = await h.get(current);
+  assert.equal(node(withWeekend, "w4d5").title, "原周五模块");
+  assert.equal(node(withWeekend, "w4d7").title, "周日收尾");
+  assert.equal(node(withWeekend, "w4").effectiveProgress, 40);
+  assert.equal(node(withWeekend, "month").effectiveProgress, 40);
   assert.equal(node(await h.get(next), "month").title, "");
   assert.equal((await h.get("/plans?month=2026-12&week=2026-12-07")).data.monthly.items[0].body, "历史正文");
   assert.equal((await h.get(current, h.other.token)).status, 404);

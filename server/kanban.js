@@ -273,12 +273,13 @@ export function registerKanbanRoutes(app, deps = {}) {
     });
     return c.json({ username, token });
   });
-  async function mutation(c, { owner = false, recovery = false, event = false, status = 200 } = {}, change) {
+  async function mutation(c, { owner = false, recovery = false, memberRemoval = false, event = false, status = 200 } = {}, change) {
     const scope = identity(c), input = await readJson(c);
     if (!Number.isSafeInteger(input?.revision) || input.revision < 1) fail("INVALID_REVISION", "必须带上当前看板版本");
     const allowed = ({ board, self }) => {
       if (owner && self.role !== "owner") fail("OWNER_REQUIRED", "只有团队创建者可以进行此操作", 403);
       if (recovery && !hasAdminGrant(self, board)) fail("RECOVERY_ADMIN_REQUIRED", "只有团队管理员可以发送账号重置邀请", 403);
+      if (memberRemoval && !canEditTeamPlans(self)) fail("MEMBER_REMOVAL_ADMIN_REQUIRED", "只有团队创建者和管理员可以移除成员", 403);
     };
     // Authenticate before creating/charging a throttle bucket or provisioning storage.
     const initial = await read(scope);
@@ -366,6 +367,29 @@ export function registerKanbanRoutes(app, deps = {}) {
     fields(body, ["name", "revision"]);
     const { token, member } = newMember(board, text(body.name, 40, "成员姓名"));
     return { set: { members: [...board.members, member] }, response: { member: publicMember(member), token } };
+  }));
+  route("delete", "/:id/members/:memberId", (c) => mutation(c, { memberRemoval: true }, (body, board, at, actor) => {
+    fields(body, ["revision"]);
+    const target = board.members.find(m => m.id === c.req.param("memberId"));
+    if (!target) fail("MEMBER_NOT_FOUND", "没有找到该团队成员", 404);
+    const current = administratorIds(board);
+    if (target.role === "owner" || target.id === actor.id || (actor.role !== "owner" && current.includes(target.id))) {
+      fail("MEMBER_REMOVAL_FORBIDDEN", "不能移除自己或团队创建者；移除管理员须由创建者操作", 403);
+    }
+    const next = current.filter(id => id !== target.id);
+    if (!next.length) fail("ADMIN_REQUIRED", "请先将管理员权限转给其他成员，再移除这位管理员", 409);
+    return {
+      set: {
+        members: board.members.filter(m => m.id !== target.id).map(m =>
+          m.recoveryInvite?.issuerId === target.id ? { ...m, recoveryInvite: null } : m),
+        administratorIds: next,
+        // A removed member might still have the reusable public team invitation.
+        // Leave other member-specific invitations and active accounts untouched.
+        joinInvite: null,
+      },
+      response: { removedMemberId: target.id },
+      recoveryAudit: { action: "member_removed", targetMemberId: target.id, previousAdministratorIds: current, administratorIds: next },
+    };
   }));
   route("post", "/:id/join-invite", (c) => mutation(c, { owner: true, status: 201 }, (body) => {
     fields(body, ["revision"]);

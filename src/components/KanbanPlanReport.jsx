@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { slotLabel } from "./kanban-plan-geometry.mjs";
+import { PLAN_DAY_LABELS, slotLabel } from "./kanban-plan-geometry.mjs";
 import "./kanban-tree-views.css";
 
-const digits = ["一","二","三","四","五"];
 const stamp = new Intl.DateTimeFormat("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 const pct = n => n?.active ? n.effectiveProgress+"%" : "未规划";
 const deadline = n => n?.dueAt ? Date.parse(n.dueAt) : NaN;
@@ -17,7 +16,7 @@ export default function KanbanPlanReport(props) {
   const {nodes=[],month} = props.tree || props, select = props.onOpenNode || props.onSelect;
   const [now,setNow]=useState(Date.now), members=props.members || [];
   useEffect(()=>{const t=setInterval(()=>setNow(Date.now()),30000); return ()=>clearInterval(t);},[]);
-  const root=nodes.find(n=>n.id==="month"), weeks=nodes.filter(n=>n.parentId==="month"), days=nodes.filter(n=>/^w[1-4]d[1-5]$/.test(n.id));
+  const root=nodes.find(n=>n.id==="month"), weeks=nodes.filter(n=>n.parentId==="month"), days=nodes.filter(n=>/^w[1-4]d[1-7]$/.test(n.id));
   const activeDays=days.filter(n=>n.active), completedDays=activeDays.filter(n=>n.effectiveProgress===100);
   const upcoming=nodes.filter(n=>n.active && n.effectiveProgress<100 && Number.isFinite(deadline(n))).sort((a,b)=>deadline(a)-deadline(b));
   const late=upcoming.filter(n=>deadline(n)<now);
@@ -26,14 +25,14 @@ export default function KanbanPlanReport(props) {
       <div className="kpt-report-heading"><span>月度执行概览 · {month}</span><h3>{root?.title || "月度计划进度"}</h3></div>
       <div className="kpt-summary-stats">
         <div><small>月度总进度</small><b>{pct(root)}</b><Bar node={root}/></div>
-        <div><small>已完成日任务</small><b>{completedDays.length}<em> / {activeDays.length}</em></b><small>仅计已规划工作日</small></div>
+        <div><small>已完成日任务</small><b>{completedDays.length}<em> / {activeDays.length}</em></b><small>仅计已规划的日任务</small></div>
         <div data-warning={late.length>0}><small>逾期模块</small><b>{late.length}</b><small>月、周、日全部层级</small></div>
       </div>
     </header>
-    <section aria-label="周与工作日进度矩阵" className="kpt-matrix">
-      <div className="kpt-report-heading"><span>执行矩阵</span><h3>周计划与工作日</h3><p>点击任一模块查看任务。空白模块不计入上级平均进度。</p></div>
+    <section aria-label="周与每日进度矩阵" className="kpt-matrix">
+      <div className="kpt-report-heading"><span>执行矩阵</span><h3>周计划与每日进度</h3><p>点击任一模块查看任务。空白模块不计入上级平均进度。</p></div>
       <div className="kpt-matrix-row kpt-matrix-label" aria-hidden="true">
-        <span>周模块 / 总进度</span>{digits.map(d=><span key={d}>周{d}</span>)}
+        <span>周模块 / 总进度</span>{PLAN_DAY_LABELS.map(d=><span key={d}>{d}</span>)}
       </div>
       {weeks.map(w=><div className="kpt-matrix-row" key={w.id}>
         <button type="button" className="kpt-week-meter" aria-label={slotLabel(w.id)+" "+(w.title || "")+" "+pct(w)} onClick={()=>select?.(w.id)}>
@@ -43,7 +42,7 @@ export default function KanbanPlanReport(props) {
         {days.filter(d=>d.parentId===w.id).map(d=><button type="button" key={d.id} className="kpt-day-meter" data-active={Boolean(d.active)}
           title={[slotLabel(d.id),d.title,pct(d)].filter(Boolean).join(" · ")}
           aria-label={[slotLabel(d.id),d.title,pct(d)].filter(Boolean).join(" · ")} onClick={()=>select?.(d.id)}>
-          <small>周{digits[Number(d.id.slice(-1))-1]}</small><strong>{d.active ? pct(d) : "—"}</strong><Bar node={d}/>
+          <small>{PLAN_DAY_LABELS[Number(d.id.slice(-1))-1]}</small><strong>{d.active ? pct(d) : "—"}</strong><Bar node={d}/>
         </button>)}
       </div>)}
     </section>

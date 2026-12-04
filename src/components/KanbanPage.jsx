@@ -25,8 +25,11 @@ const roleName = role => role === "owner" ? "创建者" : role === "admin" ? "�
 const sessionKey = (id, role) => id + ":" + (role === "owner" ? "owner" : "member");
 const enc = encodeURIComponent;
 const base = id => "/api/kanban/boards/" + enc(id);
-const memberName = (board, task) => task.assigneeName || board?.members.find(m => m.id === task.assigneeId)?.name || "未指派";
+const memberName = (board, task) => task.assigneeName || board?.members.find(m => m.id === task.assigneeId)?.name ||
+  (task.assigneeId ? "原负责人已移除" : "未指派");
 const laneName = status => LANES.find(l => l.id === status)?.name || "未知状态";
+const mayRemove = (board, target) => target && target.id !== board.ownerId && target.id !== board.self.id &&
+  (board.self.role === "owner" || (board.self.role === "admin" && !target.planAdmin));
 const taskProgress = task => task?.progress ?? (task?.status === "done" ? 100 : 0);
 const shortDate = date => date ? date.slice(5, 7) + "月" + date.slice(8, 10) + "日" : "未设日期";
 const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date());
@@ -170,7 +173,9 @@ function TaskEditor({ board, task, status, assignee, revision, onSave, busy, con
   }}>
     <label>任务名称<input name="title" autoFocus required maxLength={120} value={draft.title} onChange={change} placeholder="给任务起个名字" /></label>
     <label>任务描述<textarea name="description" rows={5} maxLength={2000} value={draft.description} onChange={change} placeholder="记录目标、交付内容或协作备注…" /></label>
-    <div className="kb-fields"><label>负责人<select name="assigneeId" value={draft.assigneeId} onChange={change}><option value="">未指派</option>{board.members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+    <div className="kb-fields"><label>负责人<select name="assigneeId" value={draft.assigneeId} onChange={change}><option value="">未指派</option>
+      {draft.assigneeId && !board.members.some(m => m.id === draft.assigneeId) && <option value={draft.assigneeId}>原负责人已移除</option>}
+      {board.members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
       <label>截止日期<input type="date" name="dueDate" value={draft.dueDate} onChange={change} /></label>
       <label>状态<select name="status" value={draft.status} onChange={change}>{LANES.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</select></label></div>
     <div className="kb-progress-editor">
@@ -239,15 +244,17 @@ function RecoverySettings({ board, reset, busy }) {
     </form>}
   </section>;
 }
-function TeamPanel({ board, invite, add, issue, myAccess, credentials, roleChange, signOut, startReset, busy }) {
+function TeamPanel({ board, invite, add, issue, myAccess, credentials, roleChange, signOut, startReset, remove, busy }) {
   const [name, setName] = useState("");
   return <>
     <ul className="kb-roster">{board.members.map(m => <li key={m.id}><User /><span>{m.name}</span>
       {m.id === board.self.id ? <small>我 · {roleName(board.self.role)}{board.self.role === "owner" && m.planAdmin && " · 管理员"}</small> :
         (m.role === "admin" || m.id === board.ownerId) && <small>{roleName(m.id === board.ownerId ? "owner" : m.role)}</small>}
-      {board.self.role === "owner" && <button type="button" className="kb-link" disabled={busy}
+      <div className="kb-roster-actions">{board.self.role === "owner" && <button type="button" className="kb-link" disabled={busy}
         aria-label={(m.planAdmin ? "取消管理员：" : "设为管理员：") + m.name}
         onClick={() => roleChange(m.id, m.planAdmin ? "member" : "admin")}>{m.planAdmin ? "取消管理员" : "设为管理员"}</button>}
+      {mayRemove(board,m) && <button type="button" className="kb-link kb-remove-member" disabled={busy}
+        aria-label={"移除成员：" + m.name} onClick={() => remove(m)}>移除成员</button>}</div>
     </li>)}</ul>
     {board.self.role === "owner" ? <form className="kb-form" onSubmit={async e => { e.preventDefault(); if (name.trim() && await add(name.trim())) setName(""); }}>
       <label>成员姓名<input required value={name} maxLength={40} placeholder="输入成员姓名" onChange={e => setName(e.target.value)} /></label>
@@ -580,6 +587,7 @@ export default function KanbanPage() {
     });
   }, [board?.tasks]);
   const forMember = selected && board?.members.find(m => m.id === selected);
+  const removeTarget = modal?.type === "removeMember" && board?.members.find(m => m.id === modal.target.id);
   const tasks = (board?.tasks || []).filter(t => !forMember || t.assigneeId === selected);
   const liveDetail = modal?.type === "detail" && board?.tasks.find(t => t.id === modal.id);
   const theme = { ...DEFAULT_THEME, ...board?.theme, ...board?.appearance, ...themePreview };
@@ -621,7 +629,7 @@ export default function KanbanPage() {
       <button type="button" className={"kb-filter kb-all" + (!planning && !forMember ? " is-active" : "")} onClick={() => chooseMember("")} aria-pressed={!planning && !forMember}><SquaresFour />全员看板</button>
       <h2 className={board ? "kb-roster-heading" : undefined}>团队成员{board && <> <span className="kb-member-count">{board.members.length} 人</span></>}</h2><div className="kb-member-list">{(board?.members || []).map(m => <button type="button" key={m.id} onClick={() => chooseMember(m.id)} aria-pressed={!planning && m.id === selected}
         className={"kb-filter" + (!planning && m.id === selected ? " is-active" : "")}><User /><span>{m.name}</span></button>)}</div>
-      {board && <select className="kb-member-picker" aria-label="选择团队成员" value={planning ? "" : selected}
+      {board && <select className="kb-member-picker" aria-label="选择团队成员" value={planning ? "" : forMember?.id || ""}
         onChange={e => chooseMember(e.target.value)}>
         <option value="">{planning ? "查看成员看板…" : "全员看板"}</option>
         {board.members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
@@ -679,8 +687,8 @@ export default function KanbanPage() {
       onClose={() => { removeJoin(session.id); cleanLocation(session.id); setSession({ ...session, join: "" }); setNotice(""); }}>
       {alert}<JoinTeam busy={busy} submit={joinTeam} />
     </Modal>}
-    {modal && <Modal key={modal.type} busy={busy} title={{create:"创建团队",login:"团队登录",forgot:"找回团队账号",replaceAdmin:"更换团队管理员",credentials:"登录账号设置",team:"团队管理",theme:"看板外观",history:"历史记录",historical:"历史任务详情",detail:"任务详情",memberAccess:"已加入 · 团队看板",editor:modal.task ? "编辑任务" : "新建任务"}[modal.type]}
-      onClose={() => modal.type === "historical" ? open({ type: "history" }) : close()}>
+    {modal && <Modal key={modal.type} busy={busy} title={{create:"创建团队",login:"团队登录",forgot:"找回团队账号",replaceAdmin:"更换团队管理员",removeMember:"移除团队成员",credentials:"登录账号设置",team:"团队管理",theme:"看板外观",history:"历史记录",historical:"历史任务详情",detail:"任务详情",memberAccess:"已加入 · 团队看板",editor:modal.task ? "编辑任务" : "新建任务"}[modal.type]}
+      onClose={() => modal.type === "historical" ? open({ type: "history" }) : modal.type === "removeMember" && board ? open({ type:"team" }) : close()}>
       {alert}{connection && <p role="status" className="kb-hint">{connection}</p>}
       {modal.type === "create" && <CreateTeam busy={busy} submit={makeTeam} />}
       {modal.type === "login" && <LoginPanel boardId={session.id} submit={login} forgot={() => open({ type:"forgot" })} busy={busy} />}
@@ -692,10 +700,11 @@ export default function KanbanPage() {
       {modal.type === "memberAccess" && <ShareCode share={modal.share} />}
       {board && <>
         {modal.type === "detail" && (liveDetail ? <TaskDetails board={board} task={liveDetail} onEdit={() => open({ type:"editor", task: liveDetail, revision: board.revision })} /> : <p>任务已不存在。</p>)}
-        {modal.type === "editor" && <TaskEditor board={board} task={modal.task} status={modal.status} assignee={modal.task ? "" : selected} revision={modal.revision} conflict={conflict} busy={busy}
+        {modal.type === "editor" && <TaskEditor board={board} task={modal.task} status={modal.status} assignee={modal.task ? "" : forMember?.id} revision={modal.revision} conflict={conflict} busy={busy}
           onSave={(fields, revision) => Object.keys(fields).length ? write(modal.task ? "/tasks/" + enc(modal.task.id) : "/tasks", modal.task ? "PATCH" : "POST", fields, revision, close) : close()} />}
         {modal.type === "team" && <TeamPanel board={board} busy={busy} invite={invite}
           credentials={() => open({ type:"credentials" })} signOut={signOut}
+          remove={target => open({ type:"removeMember", target, revision:board.revision })}
           startReset={memberId => write("/members/" + enc(memberId) + "/recovery-invite", "POST", {}, board.revision, res => {
             if (!RECOVERY_TOKEN.test(res.token)) return;
             setInvite({ title:res.member.name + "的账号重置邀请", note:"1 小时内有效，仅可使用一次。请私下发给该成员本人。",
@@ -715,6 +724,19 @@ export default function KanbanPage() {
             setInvite({ title:res.member.name + "的专属邀请", note:"成员已添加。此链接代表该成员的身份，请只发给本人。",
               label:"邀请链接", qrLabel:"成员专属邀请二维码", link:shareUrl(board.id, "invite", res.token) });
           })} />}
+        {modal.type === "removeMember" && <div className="kb-form kb-remove-confirm">
+          <p>确定将 <strong>{modal.target.name}</strong> 移出团队？该成员的登录、专属邀请和重置链接将失效。已有任务和计划历史会保留。</p>
+          <p className="kb-hint">为防止通过旧链接重新加入，原有通用团队邀请也会失效；创建者可按需重新生成。</p>
+          {(!mayRemove(board,removeTarget) || modal.revision !== board.revision) && <p role="status">成员或看板已更新，请返回团队管理重新确认。</p>}
+          <div className="kb-actions">
+            <button type="button" className="kb-secondary" autoFocus disabled={busy} onClick={() => open({ type:"team" })}>取消</button>
+            <button type="button" className="kb-primary kb-danger" disabled={busy || !mayRemove(board,removeTarget) || modal.revision !== board.revision}
+              onClick={() => write("/members/" + enc(modal.target.id), "DELETE", {}, modal.revision, () => {
+                if (selected === modal.target.id) select("");
+                open({ type:"team" }); setNotice("已移除成员。");
+              })}>{busy ? "正在移除…" : "确认移除"}</button>
+          </div>
+        </div>}
         {modal.type === "credentials" && <CredentialsPanel board={board} submit={saveCredentials} busy={busy} />}
         {modal.type === "replaceAdmin" && <ReplaceAdminPanel board={board} target={modal.target} busy={busy}
           cancel={() => open({ type:"team" })} submit={replaceMemberId => write("/members/" + enc(modal.target.id) + "/role",

@@ -2,10 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Bell, CalendarDays, ChevronDown, ChevronRight, GitBranch, Image as ImageIcon, LayoutGrid, ListChecks, Paperclip, Plus, TriangleAlert, X } from "lucide-react";
 import KanbanPlanCanvas from "./KanbanPlanCanvas.jsx";
 import KanbanPlanReport from "./KanbanPlanReport.jsx";
+import KanbanPlanDateTime from "./KanbanPlanDateTime.jsx";
 import { createPlanDrafts } from "./kanban-plan-drafts.mjs";
 import "./kanban-plan-workspace.css";
 
-const DAYS = ["周一", "周二", "周三", "周四", "周五"];
+const DAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 const TABS = [{ id:"tree", label:"思维导图", icon:GitBranch }, { id:"canvas", label:"无限画布", icon:LayoutGrid }, { id:"report", label:"数据报表", icon:ListChecks }];
 const slot = id => id === "month" ? "月度计划" : id.length === 2 ? "第 " + id[1] + " 周" : DAYS[Number(id[3])-1];
 const pathLabel = id => id.length === 4 ? slot(id.slice(0,2)) + " · " + slot(id) : slot(id);
@@ -80,9 +81,10 @@ function Attachments({ node, call, endpoint, disabled, busy, update, onReading }
   </div>;
 }
 const fieldName = { title:"标题",details:"详情",startAt:"开始时间",dueAt:"截止时间",ownerId:"负责人",executorIds:"执行人",progress:"进度",attachments:"附件",position:"坐标" };
-function NodeEditor({ node, stored, entry, queue, update, members, canManage, call, month, refresh, onReading, childActive }) {
+function NodeEditor({ node, stored, entry, queue, update, members, canManage, call, month, refresh, onReading, childActive, Dialog }) {
   const disabled = !stored.canEdit, names = new Map(members.map(m => [m.id,m.name]));
   const set = (key,val) => update({[key]:val});
+  const currentExecutors = node.executorIds.filter(id => names.has(id));
   const resolveValue = (k,v) => k === "attachments" ? (v || []).map(a => a.name).join("、") : k==="executorIds" ? v.map(id=>names.get(id)).join("、") : k==="ownerId" ? names.get(v) : k==="position" ? JSON.stringify(v) : String(v ?? "");
   return <section className="kp-editor" aria-label={pathLabel(node.id) + "任务详情"}>
     <header><strong>{pathLabel(node.id)} · 任务详情</strong>
@@ -97,15 +99,17 @@ function NodeEditor({ node, stored, entry, queue, update, members, canManage, ca
     <div className="kp-edit-grid">
       <label className="kp-span">任务标题<input value={node.title} maxLength={120} placeholder="给这个模块起一个清楚的标题" disabled={disabled} onChange={e => set("title",e.target.value)}/></label>
       <label className="kp-span">任务详情<textarea rows={3} maxLength={4000} value={node.details} disabled={disabled} placeholder="目标、交付物或执行步骤" onChange={e => set("details",e.target.value)}/></label>
-      <label>开始时间<input type="datetime-local" value={localTime(node.startAt)} disabled={disabled} onChange={e => set("startAt",toISO(e.target.value))}/></label>
-      <label>截止时间<input type="datetime-local" value={localTime(node.dueAt)} disabled={disabled} onChange={e => set("dueAt",toISO(e.target.value))}/></label>
+      <KanbanPlanDateTime label="开始时间" value={localTime(node.startAt)} disabled={disabled} Dialog={Dialog} onChange={v => set("startAt",toISO(v))}/>
+      <KanbanPlanDateTime label="截止时间" value={localTime(node.dueAt)} disabled={disabled} Dialog={Dialog} onChange={v => set("dueAt",toISO(v))}/>
       <label>负责人<select value={node.ownerId} disabled={!canManage} onChange={e => set("ownerId",e.target.value)}>
+        {node.ownerId && !names.has(node.ownerId) && <option value={node.ownerId}>原负责人已移除</option>}
         <option value="">未指派</option>{members.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
       <label>{childActive ? "汇总进度（按下级任务）" : "任务进度（%）"}<input type="number" min={0} max={100} step={1}
         value={childActive ? stored.effectiveProgress : node.progress} disabled={disabled || childActive}
         onChange={e => { const n = e.target.valueAsNumber; if (Number.isInteger(n) && n>=0 && n<=100) set("progress",n); }}/></label>
       <fieldset className="kp-span"><legend>执行人 · 可多选</legend><div>{members.map(m => <label key={m.id}><input type="checkbox" checked={node.executorIds.includes(m.id)}
-        disabled={!canManage} onChange={e => set("executorIds",e.target.checked ? [...node.executorIds,m.id] : node.executorIds.filter(id=>id!==m.id))}/>{m.name}</label>)}</div></fieldset>
+        disabled={!canManage} onChange={e => set("executorIds",e.target.checked ? [...currentExecutors,m.id] : currentExecutors.filter(id=>id!==m.id))}/>{m.name}</label>)}</div>
+        {currentExecutors.length !== node.executorIds.length && <small>原执行人有成员已移除，可重新分配。</small>}</fieldset>
     </div>
     <Attachments node={node} endpoint={"/plan-tree/"+month+"/"+node.id} call={call} disabled={disabled} busy={Boolean(entry?.changes.attachments && !entry.error)} onReading={onReading} update={v=>set("attachments",v)}/>
   </section>;
@@ -232,7 +236,7 @@ function MonthWorkspace({ month, initialNode, changeMonth, board, call, children
       {errors.map(e=><button type="button" key={e.id} onClick={()=>openNode(e.id)}>{pathLabel(e.id)}</button>)}</div>}
     {!tree ? !loadError && <p role="status">正在加载 {month} 团队计划…</p> : tab==="tree" ? <>
       <div className="kp-title"><div><small>团队计划 / SOP</small><h2>{Number(month.slice(5))} 月执行树</h2></div>
-        <span>4 周 × 5 个工作日 <i>·</i> 自动保存</span></div>
+        <span>4 周 × 7 天 <i>·</i> 自动保存</span></div>
       <div className="kp-sop"><div className="kp-row kp-col-head" aria-hidden="true"><b>模块 / 任务标题</b><b>负责人</b><b>截止时间</b><b>进度</b></div>
         {rows.filter(visible).map(n=>{
           const entry=queue.get(n.id), data={...n,...entry?.changes}, expanded=selected===n.id, branch=n.id==="month" || n.id.length===2;
@@ -241,18 +245,20 @@ function MonthWorkspace({ month, initialNode, changeMonth, board, call, children
               aria-expanded={!folded.has(n.id)} onClick={()=>flip(n.id)}>{folded.has(n.id)?<ChevronRight/>:<ChevronDown/>}</button>:<i/>}
               <button type="button" className="kp-task" onClick={()=>{if(!reading.current)setSelected(expanded?"":n.id);}} aria-expanded={expanded}>
                 <small>{slot(n.id)}</small><strong>{data.title || "未命名任务"}</strong></button></div>
-            <span className="kp-task-owner">{names.get(data.ownerId) || "未指派"}</span>
+            <span className="kp-task-owner">{names.get(data.ownerId) || (data.ownerId ? "原负责人已移除" : "未指派")}</span>
             <time className="kp-task-due" dateTime={data.dueAt || undefined}>{when(data.dueAt)}</time>
             <span className="kp-progress" aria-label={"完成 "+n.effectiveProgress+"%"}>{n.effectiveProgress}%</span></div>
             {expanded && <NodeEditor key={n.id} node={data} stored={n} entry={entry} queue={queue} members={board.members} canManage={tree.canManage}
-              call={call} month={month} childActive={rows.some(c=>c.parentId===n.id && c.active)} update={fields=>queue.edit(n,fields)}
+              call={call} month={month} Dialog={Dialog} childActive={rows.some(c=>c.parentId===n.id && c.active)} update={fields=>queue.edit(n,fields)}
               onReading={v=>{reading.current=v;}} refresh={()=>readRef.current?.()}/>}
           </React.Fragment>;
         })}
       </div></> : tab==="canvas" ? <KanbanPlanCanvas nodes={rows} month={month} members={board.members} canManage={tree.canManage} onSelect={openNode} onMove={move}/> :
         <KanbanPlanReport nodes={rows} month={month} members={board.members} canManage={tree.canManage} onSelect={openNode}/>}
     {children && <details className="kp-archive" open={archive} onToggle={e=>setArchive(e.currentTarget.open)}>
-      <summary>原有计划、个人周计划及执行记录</summary>{archive && children}</details>}
+      <summary>{month} · 原有计划、个人周计划及执行记录</summary>{archive && (React.isValidElement(children)
+        ? React.cloneElement(children,{today:children.props.today?.slice(0,7)===month ? children.props.today : month+"-01"})
+        : children)}</details>}
   </section>;
 }
 export default function KanbanPlanWorkspace({board,today,call,children,Dialog}) {

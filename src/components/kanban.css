@@ -178,6 +178,17 @@
 .kb-roster li { display: flex; align-items: center; gap: .55em; padding: .35em 0; }
 .kb-roster li span { min-width: 0; overflow-wrap: anywhere; }
 .kb-roster small { margin-left: auto; color: var(--kb-muted); white-space: nowrap; }
+.kb-roster-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5em .9em; margin-inline-start: auto; }
+.kb-roster-actions:empty { display: none; }
+.kb-roster-actions button { white-space: nowrap; }
+.kb-page .kb-remove-member { color: #a12e38; }
+.kb-page .kb-danger { background: #a12e38; border-color: #a12e38; color: white; }
+.kb-page .kb-danger:hover:not(:disabled) { background: #84232b; border-color: #84232b; }
+.kb-remove-confirm { overflow-wrap: anywhere; }
+@media (max-width: 420px) {
+  .kb-roster li { flex-wrap: wrap; }
+  .kb-roster-actions { flex-basis: 100%; }
+}
 .kb-invite { display: grid; justify-items: start; gap: .65em; padding-top: 1em; margin-top: 1em; border-top: 1px solid var(--kb-line); }
 .kb-invite label { width: 100%; }
 .kb-invite img { background: white; border: 1px solid var(--kb-line); border-radius: 10px; }
